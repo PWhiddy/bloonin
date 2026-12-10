@@ -481,13 +481,13 @@ static void report(void) {
            "\"uart_overruns\":%zu,\"serial_read\":%zu,\"fault_count\":%u,\"rf_enabled\":%s,"
            "\"radio_powered\":%s,\"dropped_logs\":%u,\"gps_revision\":%u,\"checksum_failures\":%u,"
            "\"outputs_ever_enabled\":%u,\"unused_outputs_ever_powered\":%u,"
-           "\"output_disable_mask\":%u,\"callsign\":\"%s\",\"fallback_grid\":\"%s\","
+           "\"output_disable_mask\":%u,\"base_hz\":%lu,\"callsign\":\"%s\",\"fallback_grid\":\"%s\","
            "\"callsign_fine\":\"%s\",\"callsign_alt\":\"%s\",\"callsign_temp\":\"%s\",\"adc_reads\":%u,\"power_dbm\":%u,\"frames\":[",
            sim.name, (long long)sim.duration, sim.uart_size, sim.uart_read, sim.uart_overruns,
            sim.serial_read, sim.fault_count, sim.rf ? "true" : "false",
            sim.radio_powered ? "true" : "false", sim.dropped,
            wspr_gps_revision, wspr_gps_shared.checksum_failures,
-           sim.outputs_ever_enabled, sim.unused_outputs_ever_powered, sim.registers[3],
+           sim.outputs_ever_enabled, sim.unused_outputs_ever_powered, sim.registers[3], (unsigned long)WSPR_BASE_HZ,
            WSPR_CALLSIGN, WSPR_FALLBACK_GRID, WSPR_CALLSIGN_FINE, WSPR_CALLSIGN_ALT, WSPR_CALLSIGN_TEMP, sim.adc_reads, (unsigned)WSPR_POWER_DBM);
     for (unsigned i = 0; i < sim.frame_count; ++i) {
         frame_t *frame = &sim.frames[i];

@@ -3,10 +3,12 @@
 The firmware runs the WSPR beacon on complementary CLK0/CLK1 outputs, matching
 the Traquito Jetpack's two transmitter antenna pads. Both use 8 mA drive by
 default; CLK1 is an inverted fanout of MultiSynth0, so both legs follow every
-tone change and switch on/off together. The X-family beacon (`ZL3XXZ`) uses
-14.097150 MHz for tone zero, 50 Hz above the original Y-family beacon
-(`ZL3XYZ`) at 14.097100 MHz. `WSPR_BASE_HZ` in `wspr.h` sets the RF frequency
-for all four frames. A receiver uses the 14.095600 MHz USB dial frequency for both
+tone change and switch on/off together. Set `WSPR_VARIANT` in `wspr.h` to
+`'X'` (default) for `ZL3XX*` at 14.097115 MHz (+15 Hz) or to `'Y'` for `ZL3XY*`
+at 14.097150 MHz (+50 Hz), then rebuild the firmware. Both offsets are relative
+to the original 14.097100 MHz. The selection sets the call signs and RF tone-zero
+frequency for all four frames. A receiver uses the
+14.095600 MHz USB dial frequency for both
 ([WSJT-X WSPR guide](https://wsjt.sourceforge.io/wsjtx-main_en.html#_wspr_mode)).
 
 ```
@@ -47,7 +49,7 @@ The callsign identifies the payload stored in the 15-bit locator field:
 | `WSPR_CALLSIGN` | Standard four-character Maidenhead grid |
 | `WSPR_CALLSIGN_FINE` | `longitude_index * 180 + latitude_index` (0–32399) |
 | `WSPR_CALLSIGN_ALT` | GGA altitude in meters, rounded to nearest meter and clamped to 0–32767 |
-| `WSPR_CALLSIGN_TEMP` (`ZL3XXT`) | `((extra_longitude_index * 15 + extra_latitude_index) << 7) \| temperature_code` (0–28799) |
+| `WSPR_CALLSIGN_TEMP` | `((extra_longitude_index * 15 + extra_latitude_index) << 7) \| temperature_code` (0–28799) |
 
 Fine indices run from 0 to 179 eastward and northward from the southwest corner
 of the **frozen coarse cell**, dividing its 2° longitude by 1° latitude extent

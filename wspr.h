@@ -17,35 +17,50 @@
 #include "pico/stdlib.h"
 #include "si5351a_i2c.h"
 
-#define WSPR_SYMBOL_COUNT 162u
-#define WSPR_SYMBOL_PERIOD_NUMERATOR_US 8192000000ull
-#define WSPR_SYMBOL_PERIOD_DENOMINATOR 12000u
+/* Select the callsign family and its transmit frequency. */
+#ifndef WSPR_VARIANT
+#define WSPR_VARIANT 'X'
+#endif
+
+#if WSPR_VARIANT == 'X'
+#define WSPR_CALLSIGN_PREFIX "ZL3XX"
+#define WSPR_VARIANT_BASE_HZ 14097115u
+#elif WSPR_VARIANT == 'Y'
+#define WSPR_CALLSIGN_PREFIX "ZL3XY"
+#define WSPR_VARIANT_BASE_HZ 14097150u
+#else
+#error "WSPR_VARIANT must be 'X' or 'Y'"
+#endif
+
 /* Actual RF tone-zero frequency, not the receiver's USB dial frequency. */
 #ifndef WSPR_BASE_HZ
-#define WSPR_BASE_HZ 14097150u
+#define WSPR_BASE_HZ WSPR_VARIANT_BASE_HZ
 #endif
-#define WSPR_SLOT_PERIOD_US 120000000ll
-#define WSPR_TONE_DENOMINATOR 256u
-#define WSPR_TONE_STEP_NUMERATOR 375u
 
 /* These defaults are syntactically valid WSPR type-1 fields, not station
  * identities. */
 #ifndef WSPR_CALLSIGN
-#define WSPR_CALLSIGN "ZL3XXZ"
+#define WSPR_CALLSIGN WSPR_CALLSIGN_PREFIX "Z"
 #endif
 
 #ifndef WSPR_CALLSIGN_FINE
-#define WSPR_CALLSIGN_FINE "ZL3XXF"
+#define WSPR_CALLSIGN_FINE WSPR_CALLSIGN_PREFIX "F"
 #endif
 
 #ifndef WSPR_CALLSIGN_ALT
-#define WSPR_CALLSIGN_ALT "ZL3XXA"
+#define WSPR_CALLSIGN_ALT WSPR_CALLSIGN_PREFIX "A"
 #endif
 
 #ifndef WSPR_CALLSIGN_TEMP
-#define WSPR_CALLSIGN_TEMP "ZL3XXT"
+#define WSPR_CALLSIGN_TEMP WSPR_CALLSIGN_PREFIX "T"
 #endif
 
+#define WSPR_SYMBOL_COUNT 162u
+#define WSPR_SYMBOL_PERIOD_NUMERATOR_US 8192000000ull
+#define WSPR_SYMBOL_PERIOD_DENOMINATOR 12000u
+#define WSPR_SLOT_PERIOD_US 120000000ll
+#define WSPR_TONE_DENOMINATOR 256u
+#define WSPR_TONE_STEP_NUMERATOR 375u
 #define WSPR_SEQUENCE_LENGTH 4u
 #define WSPR_EXTRA_FINE_SIDE 15u
 #ifndef WSPR_FALLBACK_GRID

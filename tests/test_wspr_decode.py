@@ -3,6 +3,7 @@
 import csv
 from datetime import datetime, timedelta, timezone
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -282,23 +283,26 @@ class CsvDecoderTests(unittest.TestCase):
                 writer.writerows(rows)
             original = source.read_bytes()
             result = subprocess.run([sys.executable, str(SCRIPT)], cwd=directory,
-                                    check=True, capture_output=True, text=True)
+                                    check=True, capture_output=True, text=True,
+                                    env=dict(os.environ, TZ="EST5EDT"))
             self.assertIn("2 complete", result.stderr)
             self.assertIn("Skipped 2 incomplete/conflicting", result.stderr)
-            self.assertIn("Time (UTC)", result.stdout)
+            self.assertIn("Time (local)", result.stdout)
+            self.assertIn("2026-10-20 04:52:00 PM", result.stdout)
             self.assertIn("Variant", result.stdout)
             self.assertIn("48.117222° N", result.stdout)
             self.assertIn("11.516667° E", result.stdout)
             self.assertIn("123 m", result.stdout)
             self.assertIn("27 °C", result.stdout)
-            self.assertNotIn("21:00:00", result.stdout)
-            self.assertNotIn("21:08:00", result.stdout)
+            self.assertNotIn("05:00:00 PM", result.stdout)
+            self.assertNotIn("05:08:00 PM", result.stdout)
             with (Path(directory) / "wspr_20m_decoded.csv").open(newline="") as stream:
                 records = list(csv.DictReader(stream))
             self.assertEqual(len(records), 2)
             self.assertEqual([record["variant"] for record in records], ["X", "Y"])
             self.assertEqual(set(records[0]), {"time_utc", "variant", "latitude", "longitude",
                                                "altitude_meters", "temperature_celsius"})
+            self.assertEqual(records[0]["time_utc"], "2026-10-20 20:52:00")
             self.assertEqual(records[0]["latitude"], "48.117222")
             self.assertEqual(records[0]["longitude"], "11.516667")
             self.assertEqual(records[0]["temperature_celsius"], "27")
@@ -312,6 +316,7 @@ class CsvDecoderTests(unittest.TestCase):
             self.assertEqual(len(decoded), 2)
             self.assertEqual([message["variant"] for message in decoded], ["X", "Y"])
             self.assertEqual(set(decoded[0]), set(records[0]))
+            self.assertEqual(decoded[0]["time_utc"], records[0]["time_utc"])
             self.assertEqual(decoded[0]["temperature_celsius"], 27)
             self.assertTrue(custom.exists())
             result = subprocess.run([sys.executable, str(SCRIPT), "--input", str(source),

@@ -30,7 +30,7 @@ SCENARIOS = [
 ]
 
 
-def decode_frame(tones):
+def decode_frame(tones, base_hz):
     """Hard-decision decoder, independent of the C encoder.
 
     Invert the bit-reversal permutation, then walk the noiseless convolutional
@@ -38,7 +38,6 @@ def decode_frame(tones):
     This tests the emitted message, not just whether its tone count is 162.
     """
     assert len(tones) == 162
-    base_hz = 14_097_150
     symbols = [round((hz - base_hz) / (375 / 256)) for _, hz in tones]
     assert all(0 <= s <= 3 for s in symbols)
     sync = [
@@ -182,7 +181,7 @@ def check_report(report):
             assert 20_000_000 <= frame["end_us"] < 21_000_000
             assert 1 < len(frame["tones"]) < 162
             continue
-        decoded.append(decode_frame(frame["tones"]))
+        decoded.append(decode_frame(frame["tones"], report["base_hz"]))
         gps_index = frame_index - (1 if name == "gps_during_serial_frame" else 0)
         phase = gps_index % 4 if name not in {"serial_only", "led_on_at_start"} and gps_index >= 0 else 0
         call = report[["callsign", "callsign_fine", "callsign_alt", "callsign_temp"][phase]].upper()

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Decode a Bloonin coarse/fine/altitude/extra-fine-temperature WSPR sequence.
 
-With no positional arguments, print complete decoded messages as a readable
-table and save their final values to wspr_20m_decoded.csv, reading wspr_20m.csv.
+With no positional arguments, read wspr_20m.csv, print complete decoded messages
+in a table with 12-hour local times, and save their final values to
+wspr_20m_decoded.csv.
 Alternatively, pass all four locator fields in sequence order, or their raw
 15-bit payloads. Coordinates are the decoded cell's center; original position
 within that cell and rounding/clipping detail cannot be recovered.
@@ -228,11 +229,13 @@ def print_messages(messages):
     if not messages:
         print("No complete telemetry messages yet.")
         return
-    headers = ("Time (UTC)", "Variant", "Latitude", "Longitude", "Altitude", "Chip temperature")
+    headers = ("Time (local)", "Variant", "Latitude", "Longitude", "Altitude", "Chip temperature")
     rows = [headers]
     for message in messages:
+        utc_time = datetime.fromisoformat(message["time_utc"]).replace(tzinfo=timezone.utc)
+        local_time = utc_time.astimezone()
         latitude, longitude = message["latitude"], message["longitude"]
-        rows.append((message["time_utc"], message["variant"],
+        rows.append((local_time.strftime("%Y-%m-%d %I:%M:%S %p"), message["variant"],
                      f"{abs(latitude):.6f}° {'N' if latitude >= 0 else 'S'}",
                      f"{abs(longitude):.6f}° {'E' if longitude >= 0 else 'W'}",
                      f"{message['altitude_meters']} m",

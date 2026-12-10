@@ -135,7 +135,7 @@ static void test_transmitter(void) {
     assert(wspr_prepare(&clock, &tx, "K1ABC", "FN30", 10));
     assert(test_registers[3] == 0xffu);
     assert(test_outputs_ever_enabled == 0);
-    assert(WSPR_BASE_HZ == 14097150u);
+    assert(WSPR_BASE_HZ == (WSPR_VARIANT == 'X' ? 14097115u : 14097150u));
     assert(wspr_start(&clock, &tx, 1000000));
     assert(test_registers[3] == 0xfcu);
     unsigned writes = test_writes;
