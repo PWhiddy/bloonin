@@ -1,0 +1,414 @@
+import * as T from '../lib/three.module.js';
+import { Earth, normal, basis } from './earth.js?v=4';
+import { Rig, balloonCenter, fitRigCamera } from './rig.js?v=6';
+import { R, DEG, clamp, GAP_SECONDS } from './data.js?v=2';
+const vec = (...a) => new T.Vector3(...a);
+const tween = (a, b, t) => a + (b - a) * t;
+const xyz = (p) => normal(p.lat, p.lon).multiplyScalar(R + p.alt);
+const spacing = { probe: 0.34, balloon: 2.02, rig: 19.6, globe: 22800000 };
+const pose = {
+  probe: [-0.52, 0.225],
+  balloon: [0.03, -0.38],
+  rig: [-0.15, 0.06],
+  route: [0.17, 1.12],
+  globe: [0, 1.56],
+};
+export class View {
+  constructor(canvas, overlay, ready, invalidate) {
+    this.invalidate = invalidate;
+    this.canvas = canvas;
+    this.ctx = overlay.getContext('2d');
+    this.pulse = document.getElementById('pulse');
+    const renderer = (this.renderer = new T.WebGLRenderer({
+      canvas,
+      antialias: true,
+      alpha: false,
+    }));
+    renderer.autoClear = false;
+    renderer.setClearColor(0x041121);
+    this.camera = new T.PerspectiveCamera(43, 1, 0.001, 5e7);
+    this.earth = new Earth(invalidate);
+    this.rig = new Rig(renderer, () => {
+      this.earth.previous = null;
+      ready();
+      invalidate();
+    });
+    canvas.addEventListener('webglcontextrestored', () => {
+      this.earth.previous = null;
+      invalidate();
+    });
+    this.pending = new Map();
+    this.time = 0;
+    this.clouds = true;
+    this.detail = true;
+    this.motion = true;
+    this.light = 'fix';
+    this.resize();
+    this.select('probe', true);
+    window.addEventListener('resize', () => this.resize());
+    canvas.addEventListener(
+      'wheel',
+      (e) => {
+        e.preventDefault();
+        this.zoom(
+          Math.exp(clamp(e.deltaY * (e.deltaMode ? 0.05 : e.ctrlKey ? 0.018 : 0.0024), -0.85, 0.85)),
+        );
+      },
+      { passive: false },
+    );
+    canvas.addEventListener('pointerdown', (e) => {
+      canvas.setPointerCapture(e.pointerId);
+      this.pending.set(e.pointerId, [e.clientX, e.clientY]);
+    });
+    canvas.addEventListener('pointermove', (e) => {
+      const a = this.pending.get(e.pointerId);
+      if (!a) return;
+      const b = [e.clientX, e.clientY],
+        other = [...this.pending.entries()].find(([id]) => id !== e.pointerId)?.[1];
+      if (other) {
+        const dist = (p) => Math.max(8, Math.hypot(p[0] - other[0], p[1] - other[1]));
+        this.zoom(dist(a) / dist(b));
+      } else this.orbit((a[0] - b[0]) * 0.006, (b[1] - a[1]) * 0.006);
+      this.pending.set(e.pointerId, b);
+    });
+    for (const name of ['pointerup', 'lostpointercapture', 'pointercancel'])
+      canvas.addEventListener(name, (e) => this.pending.delete(e.pointerId));
+    canvas.addEventListener('dblclick', () => this.select('probe'));
+    canvas.addEventListener('keydown', (e) => {
+      const d = { ArrowLeft: [-0.12, 0], ArrowRight: [0.12, 0], ArrowUp: [0, 0.12], ArrowDown: [0, -0.12] }[
+        e.key
+      ];
+      if (d) {
+        e.preventDefault();
+        this.orbit(...d);
+      }
+      if (e.key === '+' || e.key === '=') this.zoom(0.68);
+      if (e.key === '-') this.zoom(1.48);
+    });
+  }
+  orbit(x, y) {
+    this.goal.yaw += x;
+    this.goal.pitch = clamp(this.goal.pitch + y, -1.55, 1.56);
+    this.invalidate();
+  }
+  zoom(f) {
+    this.goal.range = clamp(this.goal.range * f, this.mode === 'balloon' ? 0.46 : 0.097, 35000000);
+    if (this.mode === 'rig' && this.goal.range < 8) {
+      this.goal.focus = 0;
+      this.mode = 'probe';
+      this.onView?.(this.mode);
+    }
+    if (this.mode === 'route' && this.goal.range < this.fitRange * 0.62) {
+      this.mode = 'probe';
+      this.goal.center = 0;
+      this.goal.focus = 0;
+      this.onView?.(this.mode);
+    }
+    this.invalidate();
+  }
+  resize() {
+    this.w = this.canvas.clientWidth;
+    this.h = this.canvas.clientHeight;
+    const dpr = Math.min(devicePixelRatio, 1.75, Math.sqrt(2300000 / (this.w * this.h)));
+    this.renderer.setPixelRatio(dpr);
+    this.renderer.setSize(this.w, this.h, false);
+    const hud = this.ctx.canvas;
+    hud.width = this.w * devicePixelRatio;
+    hud.height = this.h * devicePixelRatio;
+    this.ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
+    this.earth.previous = null;
+    this.camera.aspect = this.w / this.h;
+    this.camera.setViewOffset(
+      this.w,
+      this.h,
+      this.w * (this.w > 850 ? -0.045 : 0.023),
+      this.h * (this.w > 700 ? 0.065 : 0.037),
+      this.w,
+      this.h,
+    );
+    if (this.goal) {
+      if (this.path && this.mode === 'route') {
+        this.path = null;
+        this.fitRange = 0;
+      } else this.select(this.mode);
+    }
+    this.invalidate();
+  }
+  select(name, instant = false) {
+    const [yaw, pitch] = pose[name],
+      correction = this.h / this.w;
+    this.mode = name;
+    const wide = ['route', 'globe'].includes(name);
+    const factor =
+      name === 'rig' ? (this.w < 700 ? 1.34 : 1.04) : Math.max(1, (wide ? 1.1 : 0.96) * correction);
+    const range = name === 'route' ? this.fitRange || 750000 : spacing[name] * factor;
+    this.goal = {
+      yaw,
+      pitch,
+      range,
+      focus: name === 'balloon' ? balloonCenter : name === 'rig' ? 0.45 : 0,
+      center: name === 'route' ? 1 : 0,
+    };
+    if (instant) this.cam = { ...this.goal };
+    if (this.cam)
+      this.cam.yaw = yaw + Math.atan2(Math.sin(this.cam.yaw - yaw), Math.cos(this.cam.yaw - yaw));
+    this.onView?.(name);
+    this.invalidate();
+  }
+  frame(p, track, dt, estimates, playing = false) {
+    const { cam: c, goal: g, camera } = this;
+    if (!p) return;
+    const pathChanged = this.path !== track.points || this.estimates !== estimates;
+    if (pathChanged) {
+      this.path = track.points;
+      this.estimates = estimates;
+      const box = new T.Box3().setFromPoints(this.path.map(xyz));
+      for (const path of estimates) for (const point of path) box.expandByPoint(xyz(point));
+      this.center = box.getCenter(vec());
+      const span = box.getSize(vec()).length();
+      const oldRange = this.fitRange;
+      this.fitRange = Math.max(160, span * 1.94 * Math.max(1, 1.28 / this.camera.aspect));
+      this.fitRange = Math.min(27800000, this.fitRange);
+      if (this.mode === 'route' && this.fitRange !== oldRange) this.goal.range = this.fitRange;
+    }
+    const r = 1 - Math.exp(-dt * 8);
+    for (const k of ['yaw', 'pitch', 'focus', 'center']) c[k] = tween(c[k], g[k], r);
+    c.range = Math.exp(tween(Math.log(c.range), Math.log(g.range), r));
+    // Finish the exponential approach at subpixel precision, so a settled
+    // camera can stop requesting frames entirely.
+    this.moving = Math.abs(c.range - g.range) > 1e-7 * g.range ||
+      Math.abs(c.yaw - g.yaw) > 1e-7 || Math.abs(c.pitch - g.pitch) > 1e-7 ||
+      Math.abs(c.focus - g.focus) > 1e-7 || Math.abs(c.center - g.center) > 1e-9;
+    if (!this.moving) Object.assign(c, g);
+    let pitch = c.pitch;
+    if (this.motion) this.time += dt;
+    const clock =
+      this.light === 'now'
+        ? Math.floor(Date.now() / 1000)
+        : this.light === 'night'
+          ? Math.floor(p.t / 86400) * 86400 - p.lon * 240
+          : this.light === 'day'
+            ? Math.floor(p.t / 86400) * 86400 + (12 - p.lon / 15) * 3600
+            : p.t;
+    const base = this.rig.pivot.localToWorld(vec(0, c.focus, 0));
+    if (c.center > 0.000001) {
+      const mat = basis(p.lat, p.lon).transpose();
+      base.lerp(this.center.clone().sub(xyz(p)).applyMatrix4(mat), c.center);
+    }
+    // Interpolate in distance-normalized space so a long flight overview
+    // never strands the close camera hundreds of kilometres off-target.
+    if (c.center < 1 && base.length() > c.range * 0.67 + 6) base.setLength(c.range * 0.67 + 6);
+    // When the camera orbits the centre of the route, compensate for the
+    // chord under the surface before applying the vertical orbit limit.
+    const floor = Math.asin(clamp((1 - p.alt - base.y) / c.range, -1, 1));
+    pitch = Math.max(floor, pitch);
+    camera.position
+      .set(Math.sin(c.yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(c.yaw) * Math.cos(pitch))
+      .multiplyScalar(c.range)
+      .add(base);
+    camera.lookAt(base);
+    camera.near = Math.max(0.1, (p.alt + camera.position.y) * 0.0008);
+    camera.far = 58000000;
+    camera.updateProjectionMatrix();
+    const near = c.range < 150;
+    const { inv, origin, direction, skip } = this.earth.draw(
+      this.renderer,
+      camera,
+      p,
+      clock,
+      this.clouds,
+      this.detail,
+      near,
+      this.motion,
+      playing || this.moving,
+    );
+    if (near && !skip) {
+      this.rig.animate(this.time, direction, p.alt);
+      fitRigCamera(camera, this.rig.pivot);
+      this.renderer.clearDepth();
+      this.renderer.toneMapping = T.ACESFilmicToneMapping;
+      this.renderer.toneMappingExposure = 1.12;
+      this.renderer.render(this.rig.scene, camera);
+      this.renderer.toneMapping = T.NoToneMapping;
+    }
+    // The position pulse is composited separately so a stationary route
+    // doesn't force a full-resolution canvas clear and redraw on each frame.
+    if ((c.range >= 3 || !this.hudClear) && (!skip || pathChanged)) this.hud(p, inv, origin);
+    this.hudClear = c.range < 3;
+    return c;
+  }
+  hud(p, inv, origin) {
+    const { ctx: x, w, h, camera, cam } = this;
+    x.clearRect(0, 0, w, h);
+    if (cam.range < 22) this.pulse.hidden = true;
+    if (cam.range < 3) return;
+    const toPixel = (v) => {
+      v.applyMatrix4(camera.matrixWorldInverse);
+      if (v.z >= -0.0001) return null;
+      v.applyMatrix4(camera.projectionMatrix);
+      return [w * (0.5 + 0.5 * v.x), h * (0.5 - 0.5 * v.y)];
+    };
+    const onRig = (x, y, z) => toPixel(this.rig.pivot.localToWorld(vec(x, y, z)));
+    if (cam.range > 3 && cam.range < 105) {
+      x.globalAlpha = clamp((cam.range - 3) * 0.4, 0, 0.65);
+      x.strokeStyle = '#ffcc93';
+      x.lineWidth = 1;
+      x.beginPath();
+      for (let j = -36; j <= 36; j++) {
+        const f = j / 36,
+          v = onRig(0.025 * Math.sin(f * 11 + this.time * 0.6) * Math.sin(Math.PI * f), 4.528 * f, 0);
+        if (v) x.lineTo(...v);
+      }
+      x.stroke();
+      x.globalAlpha = 1;
+    }
+    if (cam.range < 22) return;
+    const alpha = clamp((cam.range - 22) / 22, 0, 1);
+    const ec = camera.position.clone().add(vec(0, R + p.alt, 0));
+    const pos = (point) => {
+      const v = xyz(point).sub(origin).applyMatrix4(inv);
+      const d = v.clone().sub(camera.position);
+      const nearest = ec.clone().addScaledVector(d, clamp(-ec.dot(d) / d.lengthSq(), 0, 1));
+      if (nearest.length() < R - 1) return null;
+      return toPixel(v);
+    };
+    const travel = this.path.filter((a) => a.t <= p.t);
+    // Project a faint vertical below each fix to show its true altitude when
+    // viewing the trajectory obliquely. Dim the later portions during replay.
+    if (cam.range < 4000000 || p.t < this.path.at(-1).t) {
+      x.save();
+      x.lineWidth = 2.6;
+      x.globalAlpha = 0.58 * alpha;
+      x.strokeStyle = '#70f4cb';
+      x.beginPath();
+      let last = null;
+      if (p.interpolated && !p.projected && pos(p)) {
+        x.moveTo(...pos(p));
+        last = p;
+      }
+      for (const a of this.path) {
+        if (a.t < p.t) continue;
+        const b = pos(a);
+        if (b) {
+          if (last && a.t - last.t < GAP_SECONDS) x.lineTo(...b);
+          else x.moveTo(...b);
+        }
+        last = b ? a : null;
+      }
+      x.stroke();
+      x.lineWidth = 1.2;
+      x.strokeStyle = '#17313988';
+      x.beginPath();
+      if (cam.range < 4000000) for (const a of travel) {
+        const b = pos(a),
+          c = pos({ ...a, alt: 0.6 });
+        if (b && c) {
+          x.moveTo(...b);
+          x.lineTo(...c);
+        }
+      }
+      x.stroke();
+      x.restore();
+    }
+    if (p.interpolated && !p.projected) travel.push(p);
+    const path = new Path2D(),
+      nodes = [];
+    let prev = null;
+    for (const point of travel) {
+      const v = pos(point);
+      if (!v) {
+        prev = null;
+        continue;
+      }
+      if (!prev || point.t - prev.t >= GAP_SECONDS) path.moveTo(...v);
+      else path.lineTo(...v);
+      prev = point;
+      nodes.push(v);
+    }
+    x.save();
+    x.globalAlpha = alpha;
+    x.lineCap = 'round';
+    x.lineJoin = 'round';
+    x.shadowBlur = 10;
+    x.shadowColor = '#082633';
+    x.strokeStyle = '#102937a0';
+    x.lineWidth = 5.5;
+    x.stroke(path);
+    x.shadowBlur = 0;
+    x.lineWidth = 2.6;
+    x.strokeStyle = '#70f4cb';
+    x.stroke(path);
+    const disk = (v, r, c) => {
+      x.beginPath();
+      x.arc(...v, r, 0, Math.PI * 2);
+      x.fillStyle = c;
+      x.fill();
+    };
+    if (nodes.length && cam.range < 4000000) {
+      disk(nodes[0], 6, '#ecfff8');
+      disk(nodes[0], 4, '#173947');
+    }
+    if (cam.range < 4000000)
+      for (const node of nodes) {
+        disk(node, 3.5, '#16454a');
+        disk(node, 2.2, '#cdfefe');
+      }
+    if (this.estimates.length) {
+      const drift = (points, opacity) => {
+        if (points.length < 2) return;
+        const line = new Path2D();
+        let drawing = false;
+        for (const sample of points) {
+          const v = pos(sample);
+          if (v) {
+            if (drawing) line.lineTo(...v);
+            else line.moveTo(...v);
+          }
+          drawing = !!v;
+        }
+        x.globalAlpha = alpha * opacity;
+        x.lineWidth = 5;
+        x.strokeStyle = '#281708bb';
+        x.stroke(line);
+        x.lineWidth = 2.8;
+        x.strokeStyle = '#ffbc62';
+        x.stroke(line);
+      };
+      for (const segment of this.estimates) {
+        const first = segment[0], last = segment.at(-1);
+        if (p.t >= last.t) drift(segment, 1);
+        else if (p.t <= first.t) drift(segment, 0.48);
+        else {
+          const before = segment.filter(a => a.t <= p.t);
+          const after = segment.filter(a => a.t >= p.t);
+          if (p.interpolated) {
+            before.push(p);
+            after.unshift(p);
+          }
+          drift(before, 1);
+          drift(after, 0.48);
+        }
+        for (const anchor of [first, last]) {
+          if (anchor.projected) continue;
+          const fix = pos(anchor);
+          if (!fix) continue;
+          x.globalAlpha = alpha * (anchor.t <= p.t ? 1 : 0.55);
+          disk(fix, 6, '#132430');
+          disk(fix, 4, '#70f4cb');
+        }
+      }
+      x.globalAlpha = alpha;
+    }
+    const mark = pos(p);
+    this.pulse.hidden = !mark;
+    if (mark) {
+      this.pulse.classList.toggle('projected', !!p.projected);
+      this.pulse.style.left = mark[0] + 'px';
+      this.pulse.style.top = mark[1] + 'px';
+      disk(mark, 9, '#132430');
+      disk(mark, 7, '#ebffff');
+      disk(mark, 5, p.projected ? '#ffae4a' : '#16d9ad');
+    }
+    x.restore();
+  }
+}

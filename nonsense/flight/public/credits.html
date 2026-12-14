@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Bloonin · Data and map credits</title>
+  <link rel="icon" href="./mark.svg" />
+  <style>
+    @font-face {
+      font-family: Manrope;
+      src: url(manrope.woff2);
+    }
+    body {
+      max-width: 46rem;
+      margin: auto;
+      padding: 3rem 6vw;
+      background: #071827;
+      color: #e0eef9;
+      font:
+        1rem/1.65 Manrope,
+        sans-serif;
+    }
+    a {
+      color: #7af6d4;
+      text-underline-offset: 0.22em;
+    }
+    h1,
+    h2 {
+      line-height: 1.25;
+      margin-top: 1.5em;
+      color: white;
+    }
+    h2 {
+      font-size: 1.24rem;
+    }
+  </style>
+  <main>
+    <a href="./">Bloonin flight tracker</a>
+    <h1>Data and map credits</h1>
+    <h2>Telemetry</h2>
+    <p>
+      Bloonin V1 transmits WSPR on the 14 MHz band. Reception reports come from the volunteer receivers of
+      <a href="https://www.wsprnet.org/">WSPRnet</a> via <a href="https://wspr.live/">WSPR Live</a>. Only
+      complete, unambiguous four-frame fixes appear. Each point is the center of its decoded cell. Ground
+      speed is the surface distance divided by the time between consecutive fixes. Reception gaps can make
+      the last confirmed location hours old.
+    </p>
+    <h2>Wind estimate</h2>
+    <p>
+      Weather data by <a href="https://open-meteo.com/">Open-Meteo</a>
+      (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>).
+      Wind estimates use hourly pressure-level winds and geopotential heights.
+      During gaps, the viewer uses <a href="https://open-meteo.com/en/docs/historical-forecast-api">archived forecasts</a>
+      and interpolates altitude between the two GPS fixes. If wind data is missing, the viewer labels the direct route
+      as interpolated. After the latest fix, it holds the last reported altitude constant.
+    </p>
+    <h2>Earth and sky</h2>
+    <p>
+      Satellite imagery ©
+      <a href="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer"
+      >Esri World Imagery</a
+      >, Vantor, Earthstar Geographics, and the GIS User Community. Elevation comes from
+      <a href="https://registry.opendata.aws/terrain-tiles/">Mapzen Terrain Tiles on AWS</a>. See
+      <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md"
+        >regional terrain providers</a
+      >
+      below.
+    </p>
+    <p>
+      Global night lights, cloud and water textures ©
+      <a href="https://www.solarsystemscope.com/textures/">Solar System Scope</a> under
+      <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>, resampled and converted for
+      WebGL. The cloud layer illustrates weather and does not represent a live satellite observation.
+    </p>
+    <p>
+      Country, lake and sea boundaries were simplified from the public domain
+      <a href="https://www.naturalearthdata.com/">Natural Earth</a> 1:10m datasets. Names near coastlines
+      and boundaries are approximate. Bright-star positions and magnitudes were adapted from
+      <a href="https://github.com/ofrohn/d3-celestial">D3-Celestial</a> by Olaf Frohn (<a
+        href="./maps/stars-license.txt"
+        >license</a
+      >).
+    </p>
+    <h2>Elevation sources</h2>
+    <p>
+      ArcticDEM data was created from DigitalGlobe imagery with National Science Foundation awards 1043681,
+      1559691 and 1542736. Australia © Commonwealth of Australia (Geoscience Australia) 2017. Austria ©
+      offene Daten Österreichs, Digitales Geländemodell Österreich. Canada contains information under the
+      Open Government Licence – Canada. European EU-DEM layers use EU-funded Copernicus data and
+      information. Global ETOPO1 data from NOAA. Mexico © INEGI, Continental relief, 2016. New Zealand ©
+      Crown copyright 2011, Land Information New Zealand and the New Zealand Government. All rights
+      reserved. Norway © Kartverket. United Kingdom © Environment Agency copyright and/or database right
+      2015. All rights reserved. United States 3DEP and global GMTED2010 and SRTM data courtesy of the U.S.
+      Geological Survey.
+    </p>
+    <h2>Rendering and type</h2>
+    <p>
+      The Bloonin probe and balloon were modeled from the project photographs. WebGL rendering uses
+      <a href="three-license.txt">Three.js</a> and <a href="meshoptimizer-license.txt">meshoptimizer</a>.
+      The typefaces are <a href="manrope-license.txt">Manrope</a> and
+      <a href="plex-license.txt">IBM Plex Mono</a>.
+    </p>
+  </main>
+</html>

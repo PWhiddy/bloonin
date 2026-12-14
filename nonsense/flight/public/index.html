@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="referrer" content="no-referrer" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; object-src 'none'; connect-src 'self' blob: data: https://db1.wspr.live https://server.arcgisonline.com https://elevation-tiles-prod.s3.amazonaws.com https://api.open-meteo.com https://historical-forecast-api.open-meteo.com"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Bloonin · Flight tracker</title>
+    <meta name="theme-color" content="#091927" />
+    <link rel="icon" href="./mark.svg" />
+    <link rel="preload" href="./flight.glb.gz" as="fetch" crossorigin />
+    <link rel="stylesheet" href="./style.css?v=3" />
+  </head>
+  <body>
+    <main id="stage" aria-label="Bloonin balloon tracker">
+      <canvas
+        tabindex="0"
+        id="space"
+        aria-label="Orbit the probe with drag or the arrow keys. Zoom with the wheel, pinch or plus and minus keys."
+      ></canvas>
+      <div id="pulse" hidden aria-hidden="true"></div>
+      <canvas id="route" aria-hidden="true"></canvas>
+      <div class="shade"></div>
+      <header>
+        <div class="brand">Bloonin</div>
+        <div class="select mission">
+          <select id="mission" aria-label="Recorded flight">
+            <option>V1 flight</option></select
+          ><i data-icon="down"></i>
+        </div>
+        <div class="connection" id="connection" role="status">
+          <span id="feed">Listening…</span>
+        </div>
+        <button
+          id="options"
+          class="tool"
+          aria-label="View settings"
+          title="View settings"
+          aria-expanded="false"
+        >
+          <i data-icon="settings"></i>
+        </button>
+      </header>
+      <section class="readings" aria-label="Selected telemetry">
+        <div class="location" id="place">Locating…</div>
+        <div class="mono coords" id="coords"></div>
+        <div id="estimate" hidden>Wind estimate</div>
+        <div class="metrics">
+          <div>
+            <div class="label"><span id="alt-label">Altitude</span></div>
+            <strong id="height">—</strong> <small>ft</small>
+          </div>
+          <div title="Mean ground speed between consecutive fixes">
+            <div class="label"><span id="speed-label">Ground speed</span></div>
+            <strong id="speed">—</strong> <small>mph</small>
+          </div>
+          <div class="trip">
+            <div class="label"><span id="distance-label">Distance</span></div>
+            <strong id="distance">—</strong> <small>mi</small>
+          </div>
+        </div>
+      </section>
+      <div class="camera" aria-label="Camera">
+        <button id="north" title="Face north" aria-label="Face north">
+          <span>N</span
+          ><svg viewBox="0 0 30 30" id="needle">
+            <path d="M15 1 L21 16 L15 14 L9 16Z" fill="#7bffdc" />
+            <path d="M15 29 L21 16 L15 18 L9 16Z" fill="#f1f5ff" />
+          </svg>
+        </button>
+        <div class="tools">
+          <button id="plus" aria-label="Zoom in" title="Zoom in"><i data-icon="plus"></i></button>
+          <button id="minus" aria-label="Zoom out" title="Zoom out"><i data-icon="minus"></i></button>
+          <button id="reset" aria-label="Recenter on probe" title="Recenter on probe">
+            <i data-icon="target"></i>
+          </button>
+        </div>
+        <button id="fullscreen" class="tool" aria-label="Toggle full screen" title="Full screen">
+          <i data-icon="full"></i>
+        </button>
+      </div>
+      <aside id="preferences" hidden>
+        <div class="pref-title">
+          View settings<button id="close" aria-label="Close settings"><i data-icon="close"></i></button>
+        </div>
+        <label
+          >Lighting
+          <span class="select"
+            ><select id="light">
+              <option value="fix">Telemetry time</option>
+              <option value="now">Current time</option>
+              <option value="day">Solar noon</option>
+              <option value="night">Night</option></select
+            ><i data-icon="down"></i></span
+        ></label>
+        <label>Cloud cover<input type="checkbox" checked id="clouds" /></label>
+        <label>Stream terrain<input type="checkbox" checked id="detail" /></label>
+        <small id="tile-status"></small>
+        <label>Estimate current position<input type="checkbox" checked id="predict" /></label>
+        <p id="wind-status" role="status"></p>
+        <label>Estimate gaps of 3+ hours<input type="checkbox" checked id="fill-gaps" /></label>
+        <p id="gap-status" role="status"></p>
+        <p>Wind estimates use <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>. Inside gaps, the route connects both GPS fixes and altitude changes linearly. After the last fix, altitude is held constant.</p>
+        <label>Wind motion<input type="checkbox" checked id="motion" /></label>
+        <label>Idle wind animation
+          <span class="select">
+            <select id="idle-rate">
+              <option value="30">30 fps</option>
+              <option value="0">Display rate</option>
+            </select><i data-icon="down"></i>
+          </span>
+        </label>
+        <p>Drag to orbit. Scroll or pinch to zoom. Double-click for the probe.</p>
+        <p id="source"></p>
+        <p>Ground speed is averaged between fixes. Cloud cover and wind motion are illustrative.</p>
+        <a href="credits.html" target="_blank" rel="noopener">Data and map credits</a>
+      </aside>
+      <div id="notice" role="status">Loading the flight model…</div>
+      <footer>
+        <div class="view-row">
+          <nav class="views" aria-label="Camera presets">
+            <button data-mode="probe" aria-pressed="true">Probe</button>
+            <button data-mode="balloon">Balloon</button>
+            <button data-mode="rig">Full rig</button>
+            <button data-mode="route">Route</button>
+            <button data-mode="globe">Earth</button>
+          </nav>
+          <div id="legend" hidden><span>Reported</span><span id="estimate-key">Wind estimate</span></div>
+        </div>
+        <section class="timeline" aria-label="Flight replay">
+          <div class="controls">
+            <button id="play" aria-label="Play flight" title="Play or pause">
+              <i data-icon="play"></i>
+            </button>
+            <div class="clock">
+              <time id="clock">--:--:-- UTC</time><span id="stamp">Waiting for a fix</span>
+            </div>
+            <div class="select rate">
+              <select aria-label="Playback speed" id="rate">
+                <option>1×</option>
+                <option>10×</option>
+                <option>60×</option>
+                <option selected>120×</option>
+                <option>300×</option>
+                <option>600×</option>
+                <option>1800×</option>
+                <option value="10000">10000×</option>
+              </select><i data-icon="down"></i>
+            </div>
+          </div>
+          <div class="scrub" id="scrub">
+            <div class="chart">
+              <svg viewBox="0 0 1000 48" preserveAspectRatio="none" aria-hidden="true">
+                <path id="profile" />
+                <path id="topline" />
+                <path id="forecast-area" />
+                <path id="forecast-line" />
+              </svg>
+              <button id="fix-mark" aria-label="Jump to the last reported fix"></button>
+              <input type="range" step="1" value="100" id="slider" aria-label="Flight time" />
+              <output id="hover" hidden></output>
+            </div>
+            <div class="ends mono"><span id="start"></span><span id="finish"></span></div>
+          </div>
+          <div class="follow">
+            <button id="live" title="Follow the latest complete WSPR fix">
+              <b id="live-label">Latest</b>
+            </button>
+            <span id="age">No fixes yet</span>
+          </div>
+        </section>
+        <div class="credits">
+          <a href="credits.html" target="_blank" rel="noopener"
+            >© Esri, Vantor, Earthstar Geographics · Mapzen · Solar System Scope</a
+          >
+          · <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>
+        </div>
+      </footer>
+    </main>
+    <script type="module" src="./src/main.js?v=6"></script>
+  </body>
+</html>

@@ -1,0 +1,64 @@
+# Bloonin flight tracker
+
+This local WebGL 2 viewer follows the V1 balloon. Drag to orbit, scroll or pinch to zoom, or use the named camera views. **Route** fits the entire track. Mint connects reported positions. The line continues in amber through estimated intervals and after the last fix. The viewer shows altitude in feet, ground speed in mph and distance in miles.
+
+## Run locally
+
+Run this from the repository root with Python 3. Use `python3` if that is the command on your system.
+
+```sh
+python -m http.server 8765 --bind 127.0.0.1 --directory nonsense/flight/public
+```
+
+Open [127.0.0.1:8765](http://127.0.0.1:8765/) in a WebGL 2 browser. Press **Ctrl+C** in the terminal to stop the server. The command serves only `nonsense/flight/public` on this computer. All libraries, fonts and models are included.
+
+The browser reads reports from WSPR Live, winds from Open-Meteo, imagery from Esri and elevation from AWS. [Offline replay](http://127.0.0.1:8765/?offline) uses the saved flight and a basic globe with coastlines, stars and location names. Offline mode makes no external requests. It uses saved wind samples for matching historical gaps and disables terrain streaming and live projection.
+
+## Wind estimates
+
+The replay slider covers the entire flight through the latest wind estimate. Click the white marker to jump to the last report, or scrub and play through any amber interval to follow estimated positions. The map dims the portion of the track after the selected time.
+
+**Show fix** returns to the last complete report. **Go live** resumes following the estimate. **Last heard** shows the age of the latest complete WSPR fix, even while replaying an earlier time. Hover over it to see the UTC timestamp and data source.
+
+The browser requests [Open-Meteo pressure-level winds](https://open-meteo.com/en/docs) at positions rounded to 0.01° along the estimated route. It interpolates east and north wind components in time and between geopotential heights around the balloon's altitude. It samples winds along the route at intervals of up to one hour and integrates in steps of at most ten minutes. Estimates stay in the tab and never enter the recorded telemetry.
+
+**Estimate gaps of 3+ hours** uses [archived weather forecasts](https://open-meteo.com/en/docs/historical-forecast-api) when both fixes are at least 328 ft high. For recent gaps the viewer can also request the same past hours from the live weather service. It interpolates altitude linearly, runs the wind calculation forward from the earlier fix and backward from the later one, and blends the routes to meet both GPS positions exactly. The route between them is uncertain. A late report splits the gap and triggers a fresh calculation. Disabling this setting leaves a break in the track that playback skips.
+
+The viewer includes 19 archived wind samples for the December 13–14 Atlantic crossing in `public/winds.json`. It uses them only when the time, position, altitude and probe variant of both fixes match. Other gaps request winds dynamically. While waiting for winds or if the service is unreachable, the viewer shows a direct great-circle route labelled **Interpolated**. It replaces that route when winds arrive.
+
+**Estimate current position** extends the slider beyond the last report. It assumes the balloon stays at its last altitude and moves with the wind. The estimate updates about once per minute and the tab reuses recent hourly profiles for up to 30 minutes. Uncertainty grows with time, especially during ascent or descent. If winds are missing, the last fix is below 328 ft or it is more than 48 hours old, the viewer stops at the last report.
+
+### Optional local collector
+
+If you want to follow changes to `wspr_20m.csv` directly, stop the static server and run `python3 nonsense/flight/telemetry.py`. This helper opens the viewer and reads the collector file every two minutes. It leaves the CSV and SQLite store untouched. Add `--offline` for local data and maps only, or `--input /path/to/spots.csv` to select another file.
+
+## Telemetry
+
+- In live mode the browser queries [WSPR Live](https://wspr.live/) every 120 seconds while open. It uses the same 14 MHz selection and eight X/Y callsigns as the collector. Reports are grouped by time, callsign and locator. The browser rechecks 48 hours for late uploads, catches up older missing windows, and caches compact frames locally. Failed queries leave the last known fixes visible.
+- Each solution requires all four unambiguous frames of one variant. The timestamp is the start of the sequence. Raw transmitter coordinates from WSPR are never used for telemetry payloads.
+- The time slider covers the selected session. Replay speeds range from 1× to 10,000×, with 120× selected by default. Play at the end restarts from the first fix. Gaps longer than a week following a ground-level fix separate the earlier test sessions.
+- The viewer converts the reported GPS altitude from metres to feet for display. Ground speed is averaged over each fix interval. Distance includes the estimated route where available. Interpolation uses the shorter longitude direction. Approximate country, lake and marine labels come from simplified Natural Earth polygons.
+- To refresh the bundled history from a new collector export, run `python3 nonsense/flight/telemetry.py --snapshot` from the repository root. This saves the receiver counts, frame values, callsign definitions and reference fixes from the project decoder. Receiver identities are omitted.
+
+## Rendering
+
+The model is a meshopt-compressed copy of [the V1 assembly](../../models/v1_flight/README.md) with downsampled WebP textures. The browser decompresses `public/flight.glb.gz` losslessly before loading it. The source GLB stays unchanged. The viewer preserves the corrected external valve, full wire lengths and physical scale. A fine overlay keeps the wires legible at a distance. Wind and wire motion are procedural. Neither attitude nor wind is measured.
+
+The camera selects visible Web Mercator tiles from its direction, altitude, field of view and drawing-buffer size. Coarse parent imagery appears first and refines as higher-resolution tiles arrive. The viewer requests [Esri imagery](https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer) up to zoom 19 and [Mapzen terrain on AWS](https://registry.opendata.aws/terrain-tiles/) up to zoom 15. Available detail varies by location, particularly over open water. **Stream terrain** in settings shows loading status and the highest loaded imagery zoom.
+
+Satellite and elevation requests go directly to the providers with `cache: 'no-store'`. The page keeps the current view and up to 160 recently used offscreen tiles in memory. When you move the camera, the viewer uses the most detailed available parent imagery and elevation while sharper tiles load. Small changes in angle have a margin before the viewer switches detail levels. Turning off **Stream terrain**, reloading or closing the page clears this cache. The viewer writes no terrain files to disk.
+
+With a stationary camera, the GPU reuses the full-resolution Earth image while the rig moves. New terrain, lighting and camera changes refresh it.
+
+**Idle wind animation** defaults to 30 fps when only the rig is moving. Choose **Display rate** for full refresh speed. Camera controls and replay run at the display rate in either setting. For the lowest load with live tracking, switch off **Wind motion** or select **Route**. Once the camera settles, the viewer sleeps between updates. The **Current time** lighting mode refreshes once per second.
+
+Rendering uses a spherical Earth and a moving local coordinate frame. The sky uses solar direction, sidereal star rotation and a single-scattering atmospheric approximation. Lighting defaults to the displayed UTC time. Current time, solar noon and night are available in settings. Clouds are illustrative. See [credits](public/credits.html).
+
+## Optional development tools
+
+Edit the modules in `nonsense/flight/public/src/` and refresh the browser. The browser loads Three.js 0.180.0, GLTFLoader and the meshoptimizer 0.24.0 decoder directly from `nonsense/flight/public/lib/`.
+
+For maintenance only, run these commands from `nonsense/flight/` with Node 20.10+.
+
+- `node --experimental-default-type=module --test test/*.test.js` checks the decoder, geography, lighting, terrain selection, network settings and wind integration.
+- `node tools/model.mjs` regenerates the viewer model and requires ImageMagick.

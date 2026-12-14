@@ -1,0 +1,497 @@
+import { liveFeed, replayPoints, sample, geography, clamp, GAP_SECONDS } from './data.js?v=2';
+import { View } from './view.js?v=6';
+import { icon } from './icons.js';
+import { maxAge, project } from './wind.js?v=2';
+import { flightGaps, initialPath, reconstruct } from './gaps.js?v=2';
+
+const el = (id) => document.getElementById(id);
+const txt = (id, value) => {
+  if (el(id).textContent !== value) el(id).textContent = value;
+};
+let view,
+  tracks = [],
+  track,
+  lookup,
+  point,
+  t = 0,
+  playing = false,
+  follow = true,
+  connected = false,
+  checked = null,
+  lastPlace = '';
+let first, lastFix, end, replay;
+let projection = null, weatherRequest, weatherKey, nextWeather = 0;
+let gaps = [], estimates = [], gapRequest, gapKey, retryGaps = 0;
+const gapCache = new Map();
+const savedWinds = fetch('./winds.json', { cache: 'no-store' })
+  .then(r => r.ok ? r.json() : null)
+  .then(data => data?.intervals ?? {})
+  .catch(() => ({}));
+const utc = (t) => new Date(t * 1000).toISOString().slice(11, 19);
+const day = (t, year = false) =>
+  new Date(t * 1000).toLocaleDateString('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    year: year ? 'numeric' : undefined,
+    timeZone: 'UTC',
+  });
+const num = (v, n = 0) =>
+  v == null ? '—' : v.toLocaleString('en-US', { minimumFractionDigits: n, maximumFractionDigits: n });
+// Convert only for display. The globe and weather integrations use SI units.
+const feet = meters => num(Math.round(meters / 0.3048));
+const miles = km => num(km == null ? null : km / 1.609344, 1);
+const coord = (x, a, b) => Math.abs(x).toFixed(4) + '° ' + (x >= 0 ? a : b);
+function message(s) {
+  txt('notice', s);
+  el('notice').hidden = false;
+}
+function setPlay(enabled) {
+  playing = enabled;
+  el('play').innerHTML = icon(enabled ? 'pause' : 'play');
+  el('play').setAttribute('aria-label', enabled ? 'Pause replay' : 'Play flight');
+  requestFrame();
+}
+function select(a, cursor) {
+  track = a;
+  const fix = track.points.at(-1);
+  first = track.points[0].t;
+  lastFix = fix.t;
+  el('mission').value = a.id;
+  const key = [a.id, lastFix, fix.lat, fix.lon, fix.alt, fix.km].join('/');
+  if (key !== weatherKey) {
+    clearWind();
+    weatherKey = key;
+  }
+  updateGaps();
+  timeline(cursor);
+  updateWind();
+}
+
+// Match each reconstruction to its exact pair of neighbours. A late WSPR
+// report splits the gap and invalidates only the affected interval.
+async function updateGaps() {
+  if (!track) return;
+  const enabled = el('fill-gaps').checked;
+  const candidates = enabled ? flightGaps(track.points) : [];
+  const key = candidates.map(g => g.key).join('|');
+  if (key !== gapKey) {
+    gapRequest?.abort();
+    gapRequest = null;
+    gapKey = key;
+    retryGaps = 0;
+    gaps = candidates.map(g => gapCache.get(g.key) ?? initialPath(g, archive));
+  }
+  const pending = () => gaps.filter(path => path[1].provisional).length;
+  const status = () => {
+    const count = gaps.length - pending();
+    txt('gap-status', !enabled ? 'Gap estimates off' : !gaps.length ? 'No airborne gaps of three hours or more'
+      : !count ? 'Past winds unavailable. Interpolating between fixes.'
+      : count < gaps.length ? count + ' of ' + gaps.length + ' gaps use past winds. Others are interpolated.'
+      : count + (count === 1 ? ' gap' : ' gaps') + ' estimated from past winds');
+  };
+  if (gapRequest) return;
+  if (!pending() || connected === null || document.hidden || Date.now() < retryGaps) {
+    status();
+    return;
+  }
+  const request = gapRequest = new AbortController();
+  try {
+    for (const [i, { a, b, key }] of candidates.entries()) {
+      if (!gaps[i][1].provisional) continue;
+      txt('gap-status', 'Loading winds for ' + day(a.t) + ' ' + utc(a.t).slice(0, 5) + ' UTC…');
+      try {
+        const path = await reconstruct(a, b, request.signal);
+        if (request.signal.aborted) return;
+        if (gapCache.size >= 64) gapCache.delete(gapCache.keys().next().value);
+        gapCache.set(key, path);
+        gaps = gaps.slice();
+        gaps[i] = path;
+        timeline(follow ? null : t);
+      } catch (error) {
+        if (request.signal.aborted) return;
+        retryGaps = Date.now() + 300000;
+        console.warn('Gap winds unavailable', error);
+      }
+    }
+  } finally {
+    if (gapRequest === request) {
+      gapRequest = null;
+      status();
+    }
+  }
+}
+el('fill-gaps').onchange = () => {
+  updateGaps();
+  timeline(follow ? null : t);
+};
+
+function timeline(cursor) {
+  replay = replayPoints(track.points, projection, gaps);
+  estimates = projection ? [...gaps, projection] : gaps;
+  txt('estimate-key', gaps.some(path => path[1].provisional) ? 'Estimated' : 'Wind estimate');
+  end = replay.at(-1).t;
+  const span = Math.max(1, end - first);
+  const split = (lastFix - first) / span;
+  const slider = el('slider');
+  slider.min = first;
+  slider.max = end;
+  slider.disabled = el('play').disabled = first === end;
+  if (slider.disabled && playing) setPlay(false);
+  const scrub = el('scrub');
+  scrub.style.setProperty('--split', (projection ? split : 1) * 100 + '%');
+  scrub.classList.toggle('has-forecast', !!projection);
+  const same = day(first) === day(end);
+  const label = time => (same ? '' : day(time) + ' · ') + utc(time).slice(0, 5);
+  txt('start', label(first));
+  txt('finish', (projection ? 'Est. ' : '') + label(end));
+  el('fix-mark').title = 'Last report · ' + day(lastFix, true) + ' ' + utc(lastFix) + ' UTC';
+  const peak = Math.max(50, ...track.points.map(p => p.alt));
+  const path = points => 'M' + points.map(p =>
+    (1000 * (p.t - first) / span).toFixed(2) + ' ' + (47 - 43 * p.alt / peak).toFixed(2)
+  ).join('L');
+  const x = p => (1000 * (p.t - first) / span).toFixed(2);
+  const area = run => path(run) + 'L' + x(run.at(-1)) + ' 48L' + x(run[0]) + ' 48Z';
+  const reported = [];
+  for (const p of track.points) {
+    if (!reported.length || p.t - reported.at(-1).at(-1).t >= GAP_SECONDS) reported.push([]);
+    reported.at(-1).push(p);
+  }
+  el('topline').setAttribute('d', reported.map(path).join(''));
+  el('profile').setAttribute('d', reported.map(area).join(''));
+  el('forecast-line').setAttribute('d', estimates.map(path).join(''));
+  el('forecast-area').setAttribute('d', estimates.map(area).join(''));
+  const sections = [
+    ...reported.map(run => [run, 'var(--mint)']),
+    ...estimates.map(run => [run, 'var(--amber)']),
+  ].sort(([a], [b]) => a[0].t - b[0].t);
+  const stops = sections.map(([run, color]) => {
+    const start = x(run[0]) / 10 + '%', end = x(run.at(-1)) / 10 + '%';
+    return '#687078 ' + start + ', ' + color + ' ' + start + ' ' + end + ', #687078 ' + end;
+  });
+  scrub.style.setProperty('--sections', 'linear-gradient(to right,' + stops.join(',') + ')');
+  el('hover').hidden = true;
+  seek(cursor ?? end);
+}
+
+function clearWind() {
+  weatherRequest?.abort();
+  weatherRequest = null;
+  projection = null;
+  nextWeather = 0;
+}
+
+// Following controls the cursor. Pausing or scrubbing keeps the same forecast.
+async function updateWind() {
+  if (!track) return;
+  const fix = track.points.at(-1);
+  const now = Math.floor(Date.now() / 1000);
+  const disabled = connected === null || !el('predict').checked;
+  const reason = disabled ? 'Wind estimates off' : track !== tracks[0] ? 'Estimates apply to the latest flight'
+    : now - lastFix > maxAge ? 'Last fix is over 48 hours old'
+    : now <= lastFix || fix.alt < 100 ? 'Waiting for an airborne fix' : '';
+  if (reason) {
+    txt('wind-status', reason);
+    const hadForecast = !!projection;
+    clearWind();
+    if (hadForecast) timeline(follow ? null : t);
+    return;
+  }
+  if (weatherRequest || now < nextWeather || document.hidden) return;
+  const request = weatherRequest = new AbortController();
+  txt('wind-status', 'Loading winds along the flight path…');
+  try {
+    const path = await project(fix, now, request.signal);
+    if (request.signal.aborted) return;
+    projection = path.length > 1 ? path : null;
+    txt('wind-status', 'The amber section estimates drift since the last report at ' + utc(lastFix) + ' UTC.');
+  } catch (error) {
+    if (request.signal.aborted) return;
+    projection = null;
+    txt('wind-status', 'Winds unavailable. Showing the last reported fix.');
+    console.warn('Wind estimate paused', error);
+  } finally {
+    if (weatherRequest === request) {
+      weatherRequest = null;
+      nextWeather = now + (projection ? 60 : 300);
+      timeline(follow ? null : t);
+    }
+  }
+}
+el('predict').onchange = updateWind;
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) {
+    updateWind();
+    updateGaps();
+  }
+});
+setInterval(updateGaps, 60000);
+setInterval(updateWind, 15000);
+
+function seek(when) {
+  t = clamp(when, first, end);
+  point = sample(replay, t);
+  const estimated = !!point.projected;
+  el('estimate').hidden = !estimated;
+  txt('estimate', point.provisional ? 'Interpolated · no wind data' : point.reconstructed ? 'Historical winds' : 'Wind estimate');
+  txt('alt-label', point.reconstructed ? 'Est. altitude' : estimated ? 'Last altitude' : 'Altitude');
+  txt('speed-label', estimated ? 'Est. speed' : 'Ground speed');
+  txt('distance-label', estimated ? 'Est. distance' : 'Distance');
+  el('slider').value = t;
+  el('slider').classList.toggle('projected', estimated);
+  el('slider').style.setProperty('--pct', (end === first ? 1 : (t - first) / (end - first)) * 100 + '%');
+  const { lat, lon, alt, speed, km } = point;
+  const key = lat.toFixed(3) + ',' + lon.toFixed(3);
+  if (lookup && key !== lastPlace) {
+    txt('place', lookup(lat, lon));
+    lastPlace = key;
+  }
+  txt('coords', coord(lat, 'N', 'S') + '   ' + coord(lon, 'E', 'W'));
+  txt('height', feet(alt));
+  txt('speed', miles(speed));
+  txt('distance', miles(km));
+  txt('clock', utc(point.t) + ' UTC');
+  txt('stamp', day(point.t, true));
+  el('slider').setAttribute('aria-valuetext', day(t, true) + ' ' + utc(t) + ' UTC, ' + feet(alt) + ' ft' +
+    (point.provisional ? ', interpolated' : estimated ? ', wind estimate' : ''));
+  updateStatus();
+  requestFrame();
+}
+function updateStatus() {
+  if (!point) return;
+  const heard = tracks[0].points.at(-1).t;
+  const age = Math.max(0, Date.now() / 1000 - heard);
+  const days = Math.floor(age / 86400), hours = Math.floor(age / 3600) % 24, minutes = Math.floor(age / 60) % 60;
+  const ageText = days ? days + 'd' + (hours ? ' ' + hours + 'h' : '')
+    : hours ? hours + 'h' + (minutes ? ' ' + minutes + 'm' : '')
+    : minutes ? minutes + 'm' : 'less than a minute';
+  txt('age', point.provisional ? 'Interpolated' : point.reconstructed ? 'Gap estimate' : point.projected ? 'Wind estimate' : point.gap ? 'Signal gap' : point.interpolated ? 'Interpolated' : 'Recorded fix');
+  el('live').setAttribute('aria-pressed', follow);
+  const showFix = follow && point.projected;
+  el('live').title = showFix ? 'Return to the last reported fix' : 'Follow the latest position';
+  const action = showFix ? 'Show fix' : connected === null
+    ? (follow ? 'Last fix' : 'Latest')
+    : (follow ? (age > 1800 ? 'Last fix' : 'Live') : 'Go live');
+  txt('live-label', action);
+  txt('feed', 'Last heard ' + ageText + ' ago');
+  el('connection').title = day(heard, true) + ' ' + utc(heard) + ' UTC · ' +
+    (connected === null ? 'Local data' : connected ? 'WSPR Live' : 'Using saved reports');
+  const fix = track.points.at(-1);
+  txt(
+    'source',
+    'WSPR · 14 MHz · ZL3X' +
+      track.variant +
+      'Z. Last complete fix on ' +
+      day(lastFix, true) +
+      ' at ' +
+      utc(lastFix) +
+      ' UTC from ' +
+      fix.reports +
+      ' reports. ' +
+      (connected ? 'Feed checked at ' + utc(checked) + ' UTC.' : 'Using saved fixes.'),
+  );
+}
+let signature;
+function receive(list) {
+  // Repeated polls should not move the camera or the playback cursor.
+  const next = JSON.stringify(list);
+  if (signature === next) return;
+  signature = next;
+  if (!list.length) {
+    message('Waiting for a complete WSPR fix');
+    return;
+  }
+  tracks = list;
+  const selected = follow ? list[0] : list.find((x) => x.id === track?.id) || list[0];
+  const items = list.map((a) => {
+    const first = a.points[0];
+    return new Option('V1 ' + a.variant + '  ·  ' + day(first.t, true), a.id);
+  });
+  el('mission').replaceChildren(...items);
+  select(selected, follow ? null : t);
+}
+function toggle() {
+  if (!replay || first === end) return;
+  follow = false;
+  if (t >= end) seek(first);
+  setPlay(!playing);
+  updateStatus();
+}
+el('play').onclick = toggle;
+el('mission').onchange = (e) => {
+  setPlay(false);
+  follow = e.target.value === tracks[0].id;
+  select(tracks.find((x) => x.id === e.target.value));
+};
+el('slider').oninput = (e) => {
+  follow = false;
+  setPlay(false);
+  seek(Number(e.target.value));
+};
+el('slider').onpointermove = (e) => {
+  if (!track) return;
+  const rect = el('slider').parentElement.getBoundingClientRect();
+  const f = clamp((e.clientX - rect.left) / rect.width, 0, 1),
+    s = first + f * (end - first);
+  const hovered = sample(replay, s);
+  txt('hover', (day(first) === day(end) ? '' : day(s) + ' · ') + utc(s).slice(0, 5) +
+    ' · ' + feet(hovered.alt) + ' ft' + (hovered.provisional ? ' · Interpolated' : hovered.projected ? ' · Est.' : ''));
+  el('hover').classList.toggle('projected', !!hovered.projected);
+  el('hover').hidden = false;
+  const margin = Math.min(rect.width / 2, el('hover').offsetWidth / 2);
+  el('hover').style.left = clamp(f * rect.width, margin, rect.width - margin) + 'px';
+};
+el('slider').onpointerleave = () => (el('hover').hidden = true);
+el('fix-mark').onclick = () => {
+  follow = false;
+  setPlay(false);
+  seek(lastFix);
+};
+el('live').onclick = () => {
+  if (tracks.length) {
+    setPlay(false);
+    if (follow && point?.projected) {
+      follow = false;
+      seek(lastFix);
+    } else {
+      follow = true;
+      select(tracks[0]);
+    }
+  }
+};
+function settings(open) {
+  el('preferences').hidden = !open;
+  if (open && view) txt('tile-status', view.earth.terrain.status);
+  el('options').setAttribute('aria-expanded', open);
+}
+el('options').onclick = () => settings(el('preferences').hidden);
+el('close').onclick = () => settings(false);
+el('space').addEventListener('pointerdown', () => settings(false));
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') settings(false);
+  if (e.code === 'Space' && ['BODY', 'CANVAS'].includes(e.target.tagName) && track) {
+    e.preventDefault();
+    toggle();
+  }
+});
+el('fullscreen').hidden = !document.fullscreenEnabled;
+el('fullscreen').onclick = () =>
+  document.fullscreenElement ? document.exitFullscreen() : el('stage').requestFullscreen();
+el('north').onclick = () => view.orbit(-view.goal.yaw, 0);
+el('plus').onclick = () => view.zoom(0.54);
+el('minus').onclick = () => view.zoom(1.85);
+el('reset').onclick = () => view.select('probe');
+const presets = document.querySelectorAll('[data-mode]');
+for (const b of presets) b.onclick = () => view.select(b.dataset.mode);
+for (const id of ['light', 'motion', 'clouds', 'detail']) {
+  el(id).onchange = (e) => {
+    view[id] = id === 'light' ? e.target.value : e.target.checked;
+    el('idle-rate').disabled = !view.motion;
+    requestFrame();
+  };
+}
+el('idle-rate').onchange = requestFrame;
+
+// Coalesce input and async completions. A fixed camera with no moving rig
+// needs no animation loop. Lighting and tile deadlines can wake it directly.
+let scheduled = null, timer, rendering = false, previous, previousYaw, windDue;
+function requestFrame() {
+  if (document.hidden || rendering || scheduled !== null) return;
+  clearTimeout(timer);
+  scheduled = requestAnimationFrame(render);
+}
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) return requestFrame();
+  clearTimeout(timer);
+  if (scheduled !== null) cancelAnimationFrame(scheduled);
+  scheduled = null;
+  previous = windDue = undefined;
+});
+
+function scheduleNext(now, cam) {
+  const wind = view.motion && cam.range < 150;
+  const fps = Number(el('idle-rate').value);
+  if (playing || view.moving || (wind && !fps)) {
+    windDue = undefined;
+    requestFrame();
+    return;
+  }
+  let wake = view.earth.terrain.nextUpdate;
+  if (view.light === 'now') wake = Math.min(wake, performance.now() + 1000 - Date.now() % 1000);
+  if (wind) {
+    // Keep the sway on wall time, even on high-refresh displays.
+    const interval = 1000 / fps;
+    windDue = windDue == null || Math.abs(now - windDue) > interval / 2
+      ? now + interval : windDue + interval;
+    wake = Math.min(wake, windDue - 5);
+  } else {
+    previous = windDue = undefined;
+  }
+  if (Number.isFinite(wake)) timer = setTimeout(requestFrame, Math.max(0, wake - performance.now()));
+}
+
+function render(now) {
+  scheduled = null;
+  if (document.hidden || !view || !point) return;
+  rendering = true;
+  const dt = previous == null ? 1 / 60 : Math.min(0.12, (now - previous) / 1000);
+  previous = now;
+  if (playing) {
+    const next = replay.find((p) => p.t > t);
+    // Only unfilled gaps (such as ground tests) are skipped. Airborne
+    // estimates already have a continuous timeline before winds arrive.
+    const atGap = next && (next.t - t >= GAP_SECONDS || point.gap);
+    seek(atGap ? next.t : t + dt * parseInt(el('rate').value));
+    if (t >= end) setPlay(false);
+  }
+  const cam = view.frame(point, track, dt, estimates, playing);
+  const hideLegend = !estimates.length || cam?.range < 100;
+  if (el('legend').hidden !== hideLegend) el('legend').hidden = hideLegend;
+  if (!el('preferences').hidden && view) txt('tile-status', view.earth.terrain.status);
+  if (cam && cam.yaw !== previousYaw) {
+    el('needle').style.transform = 'rotate(' + -cam.yaw + 'rad)';
+    previousYaw = cam.yaw;
+  }
+  rendering = false;
+  scheduleNext(now, cam);
+}
+try {
+  view = new View(el('space'), el('route'), () => (el('notice').hidden = true), requestFrame);
+  view.motion = el('motion').checked = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+  el('idle-rate').disabled = !view.motion;
+  view.onView = (name) => presets.forEach((b) => b.setAttribute('aria-pressed', b.dataset.mode === name));
+  view.rig.ready.catch((e) => {
+    console.error(e);
+    message('Unable to load the probe. Reload to retry.');
+  });
+  requestFrame();
+} catch (e) {
+  console.error(e);
+  message('A browser with WebGL 2 is needed for the 3D flight.');
+}
+geography()
+  .then((fn) => {
+    lookup = fn;
+    if (point) seek(t);
+  })
+  .catch((e) => {
+    console.warn(e);
+    txt('place', 'Location unavailable');
+  });
+const archive = await savedWinds;
+liveFeed(receive, (ok, when) => {
+  connected = ok;
+  if (ok === null) {
+    el('detail').checked = false;
+    el('detail').disabled = true;
+    el('detail').parentElement.title = 'Terrain streaming is off during offline replay';
+    el('predict').checked = false;
+    el('predict').disabled = true;
+    if (view) view.detail = false;
+  }
+  checked = when || -1;
+  updateStatus();
+}).catch((e) => {
+  console.error(e);
+  message('Flight history unavailable. Reload to retry.');
+});
+setInterval(updateStatus, 15000);
