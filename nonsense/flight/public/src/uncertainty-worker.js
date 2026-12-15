@@ -1,7 +1,7 @@
-import { uncertainty } from './uncertainty.js?v=2';
+import { uncertainty } from './uncertainty.js?v=3';
 
 // Parsing the profiles and propagating the ensemble must not block camera
-// input. Keep only one active job and one recent set of winds in this tab.
+// input. Keep only one active job in this tab.
 let current, retry = 0;
 self.onmessage = async ({ data: { id, path } }) => {
   current?.abort();
@@ -13,7 +13,8 @@ self.onmessage = async ({ data: { id, path } }) => {
     if (!controller.signal.aborted) self.postMessage({ id, band });
   } catch (error) {
     if (controller.signal.aborted) return;
-    retry = Date.now() + 5 * 60 * 1000;
-    self.postMessage({ id, error: error.message });
+    // Rate limits are shared across tabs and checked after cache lookups.
+    if (!error.retryAt) retry = Date.now() + 5 * 60 * 1000;
+    self.postMessage({ id, error: error.message, retryAt: error.retryAt });
   }
 };

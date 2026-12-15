@@ -3,8 +3,8 @@ import { liveFeed, replayPoints, receptionSections, sample, geography, clamp, GA
 import { View } from './view.js?v=17';
 import { sunAngle, solarEvents, contactCutoff, forecastWindows } from './earth.js?v=11';
 import { icon } from './icons.js?v=8';
-import { maxAge, project, forecastPath } from './wind.js?v=5';
-import { flightGaps, initialPath, reconstruct } from './gaps.js?v=5';
+import { maxAge, project, forecastPath } from './wind.js?v=6';
+import { flightGaps, initialPath, reconstruct } from './gaps.js?v=6';
 
 const el = (id) => document.getElementById(id);
 const txt = (id, value) => {
@@ -26,7 +26,7 @@ let projection = null, outlook = null, weatherRequest, weatherKey, nextWeather =
 let gaps = [], estimates = [], gapRequest, gapKey, retryGaps = 0;
 let windows = [], partials = [];
 const gapCache = new Map();
-const savedWinds = fetch('./winds.json', { cache: 'no-store' })
+const savedWinds = fetch('./winds.json')
   .then(r => r.ok ? r.json() : null)
   .then(data => data?.intervals ?? {})
   .catch(() => ({}));
@@ -220,10 +220,14 @@ function timeline(cursor) {
 }
 
 let band = null, worker, job = 0;
-function showSpread(result) {
+function rateLimit(retryAt) {
+  return 'Weather service rate limit reached. Retrying after ' + utc(retryAt / 1000) + ' UTC.';
+}
+function showSpread(result, retryAt) {
   band = result || null;
   txt('spread', band ? 'The outlines start at the last GPS fix. At each time step an ellipse covers at least 90% of the positions ' +
     'simulated with ' + band.members + ' ECMWF wind scenarios. The balloon may fly outside these bounds.' :
+    retryAt ? rateLimit(retryAt) + ' Showing the path without uncertainty bounds.' :
     'Ensemble winds unavailable. Showing the estimated path without uncertainty bounds.');
   requestFrame();
 }
@@ -240,11 +244,11 @@ function updateSpread(path) {
   if (!band) txt('spread', 'Calculating wind uncertainty since the last report…');
   try {
     if (!worker) {
-      worker = new Worker(new URL('./uncertainty-worker.js?v=2', import.meta.url), { type: 'module' });
+      worker = new Worker(new URL('./uncertainty-worker.js?v=3', import.meta.url), { type: 'module' });
       worker.onmessage = ({ data }) => {
         if (data.id !== job) return;
-        if (data.error) console.warn('Ensemble winds unavailable', data.error);
-        showSpread(data.band);
+        if (data.error && !data.retryAt) console.warn('Ensemble winds unavailable', data.error);
+        showSpread(data.band, data.retryAt);
       };
       worker.onerror = () => {
         worker.terminate();
@@ -300,20 +304,22 @@ async function updateWind() {
         future = await forecastPath(path.at(-1), request.signal);
       } catch (error) {
         if (request.signal.aborted) return;
-        retryOutlook = now + 300;
-        console.warn('Future winds unavailable', error);
+        retryOutlook = error.retryAt ? error.retryAt / 1000 : now + 300;
+        if (!error.retryAt) console.warn('Future winds unavailable', error);
       }
     }
     if (request.signal.aborted) return;
     projection = path;
     outlook = future;
     txt('wind-status', 'Amber estimates drift since ' + utc(lastFix) + ' UTC. ' +
-      (outlook ? 'Gray dots forecast the next 48 hours.' : 'The 48-hour forecast is unavailable.'));
+      (outlook ? 'Gray dots forecast the next 48 hours.' :
+        'Forecast unavailable. Retrying after ' + utc(retryOutlook) + ' UTC.'));
   } catch (error) {
     if (request.signal.aborted) return;
     projection = outlook = null;
-    txt('wind-status', 'Winds unavailable. Showing the last reported fix.');
-    console.warn('Wind estimate paused', error);
+    txt('wind-status', (error.retryAt ? rateLimit(error.retryAt) : 'Winds unavailable.') +
+      ' Showing the last reported fix.');
+    if (!error.retryAt) console.warn('Wind estimate paused', error);
   } finally {
     if (weatherRequest === request) {
       weatherRequest = null;

@@ -169,6 +169,8 @@ test('historical requests cover the UTC hour boundaries and allow recent archive
   });
   const actual = await historicalWinds([a, { ...a, t: start + 3600 }], signal);
   assert.deepEqual(actual.map(w => w.east), [15, 25]);
+  assert.deepEqual(await historicalWinds([a, { ...a, t: start + 3600 }], signal), actual);
+  assert.equal(urls.length, 1);
   assert.equal(urls[0].hostname, 'historical-forecast-api.open-meteo.com');
   assert.equal(urls[0].searchParams.get('start_hour'), '2024-08-01T22:00');
   assert.equal(urls[0].searchParams.get('end_hour'), '2024-08-02T00:00');

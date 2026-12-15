@@ -1,7 +1,8 @@
 // Propagate ECMWF wind perturbations from the last fix through the forecast.
 // Distances here are metres in the moving balloon's east/north tangent plane.
 import { DEG, R, clamp, sample, distance } from './data.js?v=6';
-import { advance, windAt, windProfiles, pressureLevels } from './wind.js?v=5';
+import { advance, windAt, coversWind, windProfiles, pressureLevels } from './wind.js?v=6';
+import { cachedWeather, halfHour } from './weather-cache.js';
 
 const hour = 3600, interval = 6 * hour, radius = 120000;
 const isoHour = t => new Date(t * 1000).toISOString().slice(0, 13) + ':00';
@@ -37,6 +38,31 @@ const components = v => [v.east, v.north];
 const blend = (a, b, f) => a.map((x, i) => x + (b[i] - x) * f);
 const mean = a => a.reduce((sum, v) => sum + v, 0) / a.length;
 const average = a => [mean(a.map(v => v[0])), mean(a.map(v => v[1]))];
+const membersOf = row => [...new Set(Object.keys(row)
+  .filter(k => /^wind_speed_\d+hPa(_member\d+)?$/.test(k)).map(k => k.split('hPa')[1]))];
+
+// Save each expensive ensemble batch as it succeeds. If a later request is
+// throttled we can resume without paying for the earlier stations again.
+async function stationWinds(group, pressures, range, ensemble, signal) {
+  const model = ensemble ? 'ecmwf_ifs025' : 'gradient';
+  const key = [model, range.start_hour, range.end_hour, ...pressures, group[0].alt < 350].join('/');
+  const batch = await cachedWeather(key, ensemble ? 3 * hour * 1000 : halfHour, signal, async () => {
+    const locations = ensemble ? group : group.flatMap(p => [move(p, radius, 0), move(p, -radius, 0),
+      move(p, 0, radius), move(p, 0, -radius)]);
+    const rows = ensemble
+      ? await windProfiles('ensemble-api.open-meteo.com', locations, pressures, { ...range, models: model }, signal)
+      : await windProfiles('api.open-meteo.com', locations, pressures, range, signal);
+    for (const [i, row] of rows.entries()) {
+      const { alt, t } = locations[i];
+      if (!ensemble) windAt(row, pressures, alt, t);
+      else if (membersOf(row).filter(id => coversWind(row, pressures, alt, t, id)).length < 20)
+        throw Error('Insufficient complete ensemble members');
+    }
+    return { group, rows };
+  }, saved => saved.group.length === group.length &&
+    group.every((p, i) => distance(p, saved.group[i]) <= 60000));
+  return batch.rows;
+}
 
 // Each station represents six hours of the trajectory. Sample the local
 // change of the wind field too, so a displaced member can enter faster,
@@ -55,17 +81,12 @@ async function weather(path, signal) {
       start_hour: isoHour(group[0].t - interval / 2),
       end_hour: isoHour(Math.ceil((group.at(-1).t + interval / 2) / hour) * hour),
     };
-    winds.push(...await windProfiles('ensemble-api.open-meteo.com', group, pressures,
-      { ...range, models: 'ecmwf_ifs025' }, signal));
-    const neighbours = group.flatMap(p => [move(p, radius, 0), move(p, -radius, 0),
-      move(p, 0, radius), move(p, 0, -radius)]);
-    gradients.push(...await windProfiles('api.open-meteo.com', neighbours, local, range, signal));
+    winds.push(...await stationWinds(group, pressures, range, true, signal));
+    gradients.push(...await stationWinds(group, local, range, false, signal));
   }
   // Keep the member IDs aligned across every time and location. Never replace
   // a missing member with another forecast or with a zero wind.
-  const ids = Object.keys(winds[0]).filter(k => /^wind_speed_\d+hPa(_member\d+)?$/.test(k))
-    .map(k => k.split('hPa')[1]);
-  const members = [...new Set(ids)];
+  const members = membersOf(winds[0]);
   const fields = [];
   for (let i = 0; i < stations.length * 2 - 1; i++) {
     const j = Math.floor(i / 2), k = Math.ceil(i / 2);
@@ -183,18 +204,13 @@ export function envelope(path, tracks) {
   return { left, right, tip, members: tracks[0].length };
 }
 
-let cache;
 export async function uncertainty(path, signal) {
   signal.throwIfAborted();
   const start = path[0], end = path.at(-1);
   // The last fix can stay unchanged for hours. The end advances with the
   // live clock even while offline. Always recompute offsets from the fix.
-  if (!cache || start.t < cache.stations[0].t || Math.abs(end.t - cache.stations.at(-1).t) >= 1800 ||
-      cache.stations.some(p => Math.abs(p.alt - start.alt) > 75 ||
-        distance(p, sample(path, p.t)) > 60000)) {
-    const result = await weather(path, signal);
-    signal.throwIfAborted();
-    cache = result;
-  }
-  return envelope(path, propagate(path, cache.fields));
+  const { fields } = await cachedWeather('spread', halfHour, signal, () => weather(path, signal),
+    ({ stations }) => start.t >= stations[0].t && Math.abs(end.t - stations.at(-1).t) < 1800 &&
+      stations.every(p => Math.abs(p.alt - start.alt) <= 75 && distance(p, sample(path, p.t)) <= 60000));
+  return envelope(path, propagate(path, fields));
 }

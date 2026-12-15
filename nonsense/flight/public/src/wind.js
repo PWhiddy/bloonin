@@ -1,6 +1,7 @@
 // Open-Meteo gives meteorological directions (where wind comes FROM).
 // Convert to east and north components before averaging across 0° or 360°.
 import { R, DEG, wrap, clamp, distance } from './data.js?v=6';
+import { cachedWeather, halfHour, weatherResponse } from './weather-cache.js';
 
 const levels = [
   [1000, 110], [975, 320], [950, 500], [925, 800], [900, 1000], [850, 1500],
@@ -48,6 +49,13 @@ export function windAt(hourly, pressures, altitude, t, member = '') {
   return mix(at(i - 1), at(i), (t - times[i - 1]) / hour);
 }
 
+export function coversWind(row, pressures, altitude, t, member = '') {
+  try {
+    windAt(row, pressures, altitude, t, member);
+    return true;
+  } catch { return false; }
+}
+
 export function pressureLevels(altitude) {
   let closest = 0;
   levels.forEach(([, h], i) => {
@@ -68,10 +76,7 @@ export async function windProfiles(host, locations, pressures, window, signal) {
     cell_selection: 'nearest', ...window,
   });
   const endpoint = host === 'ensemble-api.open-meteo.com' ? 'ensemble' : 'forecast';
-  const response = await fetch('https://' + host + '/v1/' + endpoint + '?' + query, {
-    cache: 'no-store', credentials: 'omit', signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]),
-  });
-  if (!response.ok) throw Error('Weather service returned ' + response.status);
+  const response = await weatherResponse(host, 'https://' + host + '/v1/' + endpoint + '?' + query, signal);
   const data = await response.json();
   const rows = Array.isArray(data) ? data : [data];
   if (rows.length !== locations.length || rows.some(r => !r.hourly?.time?.length))
@@ -79,23 +84,20 @@ export async function windProfiles(host, locations, pressures, window, signal) {
   return rows.map(r => r.hourly);
 }
 
-// Keep a small number of hourly profiles in this tab while following a fix.
-const profiles = new Map();
+// Cache the actual hours returned, since a relative past_hours query refers
+// to different times after the clock crosses an hour boundary.
 export async function forecast(p, t, signal) {
   const pressures = pressureLevels(p.alt);
   const latitude = p.lat.toFixed(2), longitude = p.lon.toFixed(2);
-  const key = [latitude, longitude, ...pressures].join('/');
-  const now = Date.now() / 1000;
-  let record = profiles.get(key);
-  if (!record || now - record.updated >= 1800 || record.hourly.time[0] > t || record.hourly.time.at(-1) < t) {
-    const [hourly] = await windProfiles('api.open-meteo.com', [p], pressures, {
-      past_hours: Math.max(1, Math.ceil((now - t) / hour) + 1), forecast_hours: 3,
+  const key = ['live', latitude, longitude, ...pressures, p.alt < 350].join('/');
+  const hourly = await cachedWeather(key, halfHour, signal, async () => {
+    const [row] = await windProfiles('api.open-meteo.com', [p], pressures, {
+      past_hours: Math.max(1, Math.ceil((Date.now() / 1000 - t) / hour) + 1), forecast_hours: 3,
     }, signal);
-    record = { updated: now, hourly };
-    if (profiles.size >= 96) profiles.delete(profiles.keys().next().value);
-    profiles.set(key, record);
-  }
-  return windAt(record.hourly, pressures, p.alt, t);
+    windAt(row, pressures, p.alt, t);
+    return row;
+  }, row => coversWind(row, pressures, p.alt, t));
+  return windAt(hourly, pressures, p.alt, t);
 }
 
 export function advance(p, v, seconds) {
@@ -146,14 +148,10 @@ export async function project(fix, until, signal, sample = forecast) {
 
 // Sample on UTC hours so a one-minute advance of the live clock can reuse
 // the same weather. Fetch nearby hours together along the expected course.
-const futureProfiles = new Map();
 const isoHour = t => new Date(t * 1000).toISOString().slice(0, 13) + ':00';
 async function futureWind(guess, wind, until, pressures, signal) {
-  const now = Date.now() / 1000;
-  let record = futureProfiles.get(guess.t);
-  // Correct the sampling locations when the wind turns or a new fix moves us.
-  if (!record || now - record.updated >= 1800 || record.level !== pressures[1] ||
-      distance(guess, record.location) > 30000) {
+  const key = t => ['future', t, ...pressures, guess.alt < 350].join('/');
+  const record = await cachedWeather(key(guess.t), halfHour, signal, async batch => {
     const locations = [guess];
     while (locations.length < 6 && locations.at(-1).t < until)
       locations.push(advance(locations.at(-1), wind, hour));
@@ -161,19 +159,15 @@ async function futureWind(guess, wind, until, pressures, signal) {
       start_hour: isoHour(guess.t), end_hour: isoHour(locations.at(-1).t),
     }, signal);
     signal.throwIfAborted();
-    for (const [i, location] of locations.entries()) {
-      futureProfiles.set(location.t, { location, hourly: rows[i], updated: now, level: pressures[1] });
+    windAt(rows[0], pressures, guess.alt, guess.t);
+    for (let i = 1; i < locations.length; i++) {
+      const location = locations[i];
+      if (coversWind(rows[i], pressures, location.alt, location.t))
+        batch.push([key(location.t), { location, hourly: rows[i] }]);
     }
-    for (const t of futureProfiles.keys()) if (t < until - forecastHorizon || t > until) futureProfiles.delete(t);
-    record = futureProfiles.get(guess.t);
-  }
-  try {
-    return windAt(record.hourly, pressures, guess.alt, guess.t);
-  } catch (error) {
-    // Allow the next retry to replace a profile with missing pressure data.
-    futureProfiles.delete(guess.t);
-    throw error;
-  }
+    return { location: guess, hourly: rows[0] };
+  }, row => distance(guess, row.location) <= 30000 && coversWind(row.hourly, pressures, guess.alt, guess.t));
+  return windAt(record.hourly, pressures, guess.alt, guess.t);
 }
 
 // The shared first point still describes the present. Only points strictly

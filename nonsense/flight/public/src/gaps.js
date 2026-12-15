@@ -1,6 +1,7 @@
 // Retrospective wind reconstruction between two known positions.
 import { DEG, GAP_SECONDS, R, distance } from './data.js?v=6';
-import { advance, pressureLevels, windAt, windProfiles } from './wind.js?v=5';
+import { advance, pressureLevels, windAt, windProfiles } from './wind.js?v=6';
+import { cachedWeather } from './weather-cache.js';
 
 const hour = 3600;
 const isoHour = t => new Date(t * 1000).toISOString().slice(0, 13) + ':00';
@@ -28,18 +29,22 @@ export async function historicalWinds(points, signal) {
       start_hour: isoHour(batch[0].t),
       end_hour: isoHour(Math.ceil(batch.at(-1).t / hour) * hour),
     };
-    const read = async host => {
-      const profiles = await windProfiles(host, batch, pressures, dates, signal);
-      return profiles.map((row, j) => windAt(row, pressures, batch[j].alt, batch[j].t));
-    };
-    try {
-      result.push(...await read('historical-forecast-api.open-meteo.com'));
-    } catch (error) {
-      // Recent model runs can arrive at the archive later than the live API.
-      signal.throwIfAborted();
-      if (Date.now() / 1000 - batch[0].t > 90 * 86400) throw error;
-      result.push(...await read('api.open-meteo.com'));
-    }
+    const key = 'past/' + batch.map(p => [p.t, p.lat, p.lon, p.alt].join(',')).join('/');
+    const winds = await cachedWeather(key, 7 * 86400000, signal, async () => {
+      const read = async host => {
+        const profiles = await windProfiles(host, batch, pressures, dates, signal);
+        return profiles.map((row, j) => windAt(row, pressures, batch[j].alt, batch[j].t));
+      };
+      try {
+        return await read('historical-forecast-api.open-meteo.com');
+      } catch (error) {
+        // Recent model runs can arrive at the archive later than the live API.
+        signal.throwIfAborted();
+        if (Date.now() / 1000 - batch[0].t > 90 * 86400) throw error;
+        return read('api.open-meteo.com');
+      }
+    });
+    result.push(...winds);
   }
   return result;
 }

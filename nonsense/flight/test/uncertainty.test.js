@@ -90,6 +90,8 @@ test('the 90% ellipse excludes extreme outliers and adds no artificial spread', 
 
 test('48-hour weather requests preserve complete members, reuse nearby winds and honor cancellation', async t => {
   const path = route(48), signal = new AbortController().signal;
+  let now = start.t * 1000;
+  t.mock.method(Date, 'now', () => now);
   let batches = 0, calls = 0, unavailable = false;
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     calls++;
@@ -130,7 +132,22 @@ test('48-hour weather requests preserve complete members, reuse nearby winds and
   assert.equal(metres(newFix.right[0], path[1]), 0);
   assert.equal(calls, 6);
   await assert.rejects(uncertainty(path, AbortSignal.abort()), { name: 'AbortError' });
+  // Refresh the local gradients, keeping compatible ensemble batches.
+  now += 1800000;
+  assert.deepEqual(await uncertainty(path, signal), band);
+  assert.equal(batches, 3);
+  assert.equal(calls, 9);
+  now += 9000000;
+  await uncertainty(path, signal);
+  assert.equal(batches, 6);
+  assert.equal(calls, 15);
   unavailable = true;
+  await assert.rejects(uncertainty(path.map(p => ({ ...p, lat: p.lat + 1 })), signal), /503/);
+  assert.equal(calls, 16);
   // Only the end advances when there has been no new fix for half an hour.
   await assert.rejects(uncertainty(route(48.5), signal), /503/);
+  assert.equal(calls, 17);
+  unavailable = false;
+  await uncertainty(route(48.5), signal);
+  assert.equal(calls, 19, 'only the missing endpoint and its gradient need a retry');
 });
