@@ -5,7 +5,19 @@ export const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 export const wrap = (x) => ((((x + 180) % 360) + 360) % 360) - 180;
 export const epoch = (str) => Date.parse(str.replace(' ', 'T') + 'Z') / 1000;
 const DAY = 86400;
-export const GAP_SECONDS = 3 * 3600;
+export const GAP_SECONDS = 3600;
+
+// 08:10 EST. This is a known launch location, independent of radio reception.
+const launch = Object.freeze({
+  t: epoch('2026-12-13 13:10:00'), variant: 'Y', lat: 40.694462, lon: -73.963566,
+  alt: 30, temp: null, launch: true,
+});
+
+export function withLaunch(fixes) {
+  const i = fixes.findIndex(p => p.variant === launch.variant && p.t >= launch.t);
+  if (i < 0 || fixes[i].t === launch.t || fixes[i].t - launch.t >= DAY) return fixes;
+  return [...fixes.slice(0, i), launch, ...fixes.slice(i)];
+}
 
 function payload(loc) {
   if (!/^[A-R]{2}\d\d$/.test(loc)) return NaN;
@@ -18,7 +30,8 @@ function payload(loc) {
 
 // Mirror wspr_decode.decode_reports. Never pair by arrival order, infer missing
 // values from a previous snapshot or use the message's reported TX centroid.
-export function decode({ families, slot }, frames) {
+export function decodeReports({ families, slot }, frames) {
+  let lastHeard = null;
   const bySign = new Map(),
     groups = new Map();
   for (const [variant, defs] of Object.entries(families)) {
@@ -28,6 +41,8 @@ export function decode({ families, slot }, frames) {
     const def = bySign.get(sign),
       x = payload(loc);
     if (!def || time % slot || !Number.isFinite(x) || x > def.max) continue;
+    // A valid transmission establishes contact even before a full fix arrives.
+    if (n > 0 && time > lastHeard) lastHeard = time;
     const start = time - def.index * slot,
       id = def.variant + start;
     if (!groups.has(id))
@@ -59,7 +74,11 @@ export function decode({ families, slot }, frames) {
       reports: slots.reduce((sum, s) => sum + s.values().next().value, 0),
     });
   }
-  return fixes.sort((a, b) => a.t - b.t);
+  return { fixes: fixes.sort((a, b) => a.t - b.t), lastHeard };
+}
+
+export function decode(config, frames) {
+  return decodeReports(config, frames).fixes;
 }
 
 export function distance(a, b) {
@@ -88,7 +107,7 @@ export function tracks(fixes) {
     track.points.push({
       ...point,
       km: track.length / 1000,
-      speed: dt > 0 && dt < GAP_SECONDS ? (leg * 3.6) / dt : null,
+      speed: dt > 0 && dt <= GAP_SECONDS ? (leg * 3.6) / dt : null,
     });
   }
   return list.sort((a, b) => b.points.at(-1).t - a.points.at(-1).t);
@@ -129,17 +148,18 @@ export function sample(points, t) {
   const a = points[i - 1],
     b = points[i],
     f = (t - a.t) / (b.t - a.t);
-  if (b.t - a.t >= GAP_SECONDS) return { ...a, gap: true };
+  if (b.t - a.t > GAP_SECONDS) return { ...a, gap: true };
   const lerp = (k) => a[k] + f * (b[k] - a[k]);
   const reconstructed = a.reconstructed || b.reconstructed;
   const projected = reconstructed || b.projected;
   return {
-    ...(projected ? { projected: true, reconstructed, provisional: a.provisional || b.provisional } : a),
+    ...(projected ? { projected: true, reconstructed, provisional: a.provisional || b.provisional }
+      : a.launch ? { variant: a.variant } : a),
     t,
     lat: lerp('lat'),
     lon: wrap(a.lon + wrap(b.lon - a.lon) * f),
     alt: lerp('alt'),
-    temp: projected ? null : lerp('temp'),
+    temp: projected || a.launch ? null : lerp('temp'),
     km: lerp('km'),
     speed: reconstructed ? 3600 * (b.km - a.km) / (b.t - a.t)
       : a.projected && b.projected ? lerp('speed') : b.speed,
@@ -179,6 +199,10 @@ export async function query(config, start, end) {
 }
 
 export async function liveFeed(update, status) {
+  const deliver = (config, frames) => {
+    const { fixes, lastHeard } = decodeReports(config, frames);
+    update(tracks(withLaunch(fixes)), lastHeard);
+  };
   const history = async () => {
     const res = await fetch('./history.json', { cache: 'no-store' });
     if (!res.ok) throw Error('Flight history unavailable');
@@ -188,7 +212,7 @@ export async function liveFeed(update, status) {
   if (!config.endpoint || new URLSearchParams(location.search).has('offline')) {
     // A local collector can still append spots while the viewer is offline.
     status(null);
-    const read = (c) => update(tracks(decode(c, c.frames)));
+    const read = (c) => deliver(c, c.frames);
     read(config);
     setInterval(() => history().then(read).catch(console.warn), 120000);
     return;
@@ -201,7 +225,7 @@ export async function liveFeed(update, status) {
   function merge(frames) {
     for (const r of frames) rows.set(r.slice(0, 3).join('/'), r);
   }
-  const emit = () => update(tracks(decode(config, rows.values())));
+  const emit = () => deliver(config, rows.values());
   merge(config.frames);
   merge(saved?.frames || []);
   emit();

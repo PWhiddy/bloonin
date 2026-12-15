@@ -1,5 +1,5 @@
 import * as THREE from '../lib/three.module.js';
-import { R, DEG, clamp, GAP_SECONDS, sample } from './data.js';
+import { R, DEG, clamp, GAP_SECONDS, sample } from './data.js?v=4';
 import { Terrain } from './terrain.js?v=4';
 const { Vector3, Matrix4 } = THREE;
 export const normal = (lat, lon) =>
@@ -37,7 +37,7 @@ export function solarEvents(points) {
   const events = [];
   for (let i = 1; i < points.length; i++) {
     const a = points[i - 1], b = points[i];
-    if (b.t - a.t >= GAP_SECONDS) continue;
+    if (b.t - a.t > GAP_SECONDS) continue;
     const pair = [a, b];
     let left = a.t, lit = daylight(a);
     while (left < b.t) {

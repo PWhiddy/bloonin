@@ -1,11 +1,12 @@
 import * as T from '../lib/three.module.js';
-import { Earth, normal, basis } from './earth.js?v=7';
-import { Rig, balloonCenter, fitRigCamera } from './rig.js?v=6';
-import { R, DEG, clamp, GAP_SECONDS } from './data.js?v=2';
+import { Earth, normal, basis } from './earth.js?v=10';
+import { Rig, balloonCenter, fitRigCamera } from './rig.js?v=11';
+import { R, DEG, clamp, GAP_SECONDS } from './data.js?v=4';
 const vec = (...a) => new T.Vector3(...a);
 const tween = (a, b, t) => a + (b - a) * t;
 const xyz = (p) => normal(p.lat, p.lon).multiplyScalar(R + p.alt);
 const spacing = { probe: 0.34, balloon: 2.02, rig: 19.6, globe: 22800000 };
+const photoRange = { probe: 3, balloon: 12, contraption: 105 };
 const pose = {
   probe: [-0.52, 0.225],
   balloon: [0.03, -0.38],
@@ -103,7 +104,7 @@ export class View {
       canvas.setPointerCapture(e.pointerId);
       this.pending.set(e.pointerId, [e.clientX, e.clientY]);
       const hit = e.button === 0 && this.pending.size === 1 &&
-        closestPathPoint(this.routeSegments, e.offsetX, e.offsetY);
+        this.pathAt(e.offsetX, e.offsetY);
       press = hit ? { id: e.pointerId, x: e.clientX, y: e.clientY, t: hit.t } : null;
     });
     canvas.addEventListener('pointermove', (e) => {
@@ -136,6 +137,17 @@ export class View {
       if (e.key === '+' || e.key === '=') this.zoom(0.68);
       if (e.key === '-') this.zoom(1.48);
     });
+  }
+  pathAt(x, y) {
+    const start = this.launchPixel;
+    if (start && Math.hypot(x - start.x, y - start.y) <= 6) return start;
+    return closestPathPoint(this.routeSegments, x, y);
+  }
+  photoAt(x, y) {
+    const part = this.mode === 'rig' ? 'contraption' : this.mode === 'balloon' ? 'balloon' : 'probe';
+    if (this.transition || this.cam.range >= photoRange[part]) return null;
+    return this.rig.hitsPhotoTarget(part, this.camera, 2 * x / this.w - 1, 1 - 2 * y / this.h, this.h)
+      ? part : null;
   }
   orbit(x, y) {
     this.transition = null;
@@ -306,6 +318,7 @@ export class View {
   hud(p, inv, origin) {
     const { ctx: x, w, h, camera, cam } = this;
     this.routeSegments = [];
+    this.launchPixel = null;
     x.clearRect(0, 0, w, h);
     if (cam.range < 22) this.pulse.hidden = true;
     if (cam.range < 3) return;
@@ -344,7 +357,7 @@ export class View {
     // signal gap or new stroke breaks both drawing and hit testing.
     const trace = (path, a, b) => {
       if (!b) return null;
-      if (a && b.t - a.t < GAP_SECONDS) {
+      if (a && b.t - a.t <= GAP_SECONDS) {
         path.lineTo(b.x, b.y);
         this.routeSegments.push([a, b]);
       } else path.moveTo(b.x, b.y);
@@ -454,6 +467,16 @@ export class View {
         }
       }
       x.globalAlpha = alpha;
+    }
+    // Keep the launch selectable even when its first wind samples are
+    // closer together than a pixel or the next point is below the horizon.
+    if (this.path[0].launch) {
+      const start = this.launchPixel = pos(this.path[0]);
+      if (start) {
+        disk(start, 6, '#132430');
+        disk(start, 4, '#ecfff8');
+        disk(start, 2, '#16454a');
+      }
     }
     const mark = pos(p);
     this.pulse.hidden = !mark;

@@ -1,9 +1,10 @@
-import { liveFeed, replayPoints, sample, geography, clamp, GAP_SECONDS } from './data.js?v=2';
-import { View, closestPathPoint } from './view.js?v=8';
-import { solarEvents } from './earth.js?v=7';
+import { MathUtils } from '../lib/three.module.js';
+import { liveFeed, replayPoints, sample, geography, clamp, GAP_SECONDS } from './data.js?v=4';
+import { View } from './view.js?v=11';
+import { solarEvents } from './earth.js?v=10';
 import { icon } from './icons.js?v=8';
-import { maxAge, project } from './wind.js?v=2';
-import { flightGaps, initialPath, reconstruct } from './gaps.js?v=2';
+import { maxAge, project } from './wind.js?v=3';
+import { flightGaps, initialPath, reconstruct } from './gaps.js?v=3';
 
 const el = (id) => document.getElementById(id);
 const txt = (id, value) => {
@@ -20,6 +21,7 @@ let view,
   connected = false,
   checked = null;
 let first, lastFix, end, replay, peak;
+let routeSeek = null, lastHeard, receptionTimer;
 let projection = null, weatherRequest, weatherKey, nextWeather = 0;
 let gaps = [], estimates = [], gapRequest, gapKey, retryGaps = 0;
 const gapCache = new Map();
@@ -46,12 +48,14 @@ function message(s) {
   el('notice').hidden = false;
 }
 function setPlay(enabled) {
+  routeSeek = null;
   playing = enabled;
   el('play').innerHTML = icon(enabled ? 'pause' : 'play');
   el('play').setAttribute('aria-label', enabled ? 'Pause replay' : 'Play flight');
   requestFrame();
 }
 function select(a, cursor) {
+  if (track?.id !== a.id) routeSeek = null;
   track = a;
   const fix = track.points.at(-1);
   first = track.points[0].t;
@@ -84,7 +88,7 @@ async function updateGaps() {
   const pending = () => gaps.filter(path => path[1].provisional).length;
   const status = () => {
     const count = gaps.length - pending();
-    txt('gap-status', !enabled ? 'Gap estimates off' : !gaps.length ? 'No airborne gaps of three hours or more'
+    txt('gap-status', !enabled ? 'Gap estimates off' : !gaps.length ? 'No airborne gaps over one hour'
       : !count ? 'Past winds unavailable. Interpolating between fixes.'
       : count < gaps.length ? count + ' of ' + gaps.length + ' gaps use past winds. Others are interpolated.'
       : count + (count === 1 ? ' gap' : ' gaps') + ' estimated from past winds');
@@ -160,7 +164,7 @@ function timeline(cursor) {
   const area = run => path(run) + 'L' + x(run.at(-1)) + ' 48L' + x(run[0]) + ' 48Z';
   const reported = [];
   for (const p of track.points) {
-    if (!reported.length || p.t - reported.at(-1).at(-1).t >= GAP_SECONDS) reported.push([]);
+    if (!reported.length || p.t - reported.at(-1).at(-1).t > GAP_SECONDS) reported.push([]);
     reported.at(-1).push(p);
   }
   el('topline').setAttribute('d', reported.map(path).join(''));
@@ -228,6 +232,7 @@ async function updateWind() {
 el('predict').onchange = updateWind;
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) {
+    updateReception();
     updateWind();
     updateGaps();
   }
@@ -243,8 +248,11 @@ function showReadings(p, prefix = '') {
     txt(prefix + 'place', lookup(lat, lon));
     place.dataset.key = key;
   }
-  el(prefix + 'estimate').hidden = !projected;
-  txt(prefix + 'estimate', p.provisional ? 'Interpolated · no wind data' : reconstructed ? 'Historical winds' : 'Wind estimate');
+  const atLaunch = !!p.launch && !p.gap;
+  const source = el(prefix + 'estimate');
+  source.hidden = !projected && !atLaunch;
+  source.classList.toggle('launch', atLaunch);
+  txt(prefix + 'estimate', atLaunch ? 'Launch' : p.provisional ? 'Interpolated · no wind data' : reconstructed ? 'Historical winds' : 'Wind estimate');
   txt(prefix + 'alt-label', reconstructed ? 'Est. altitude' : projected ? 'Last altitude' : 'Altitude');
   txt(prefix + 'speed-label', projected ? 'Est. speed' : 'Ground speed');
   txt(prefix + 'distance-label', projected ? 'Est. distance' : 'Distance');
@@ -258,6 +266,7 @@ function seek(when) {
   t = clamp(when, first, end);
   point = sample(replay, t);
   showReadings(point);
+  if (!view) updatePhoto();
   const estimated = !!point.projected;
   el('slider').value = t;
   el('slider').classList.toggle('projected', estimated);
@@ -273,14 +282,40 @@ function seek(when) {
 // Hover is independent of playback. Updating the tooltip on a stationary
 // globe doesn't require redrawing the scene or the route canvas.
 let pointer = null;
+const photoAlt = {
+  probe: 'Solar-powered probe on a digital scale',
+  balloon: 'Clear balloon with a hand-drawn tree',
+  contraption: 'The balloon, probe and trailing wire in flight against a blue sky',
+  launch: el('path-launch').alt,
+};
+function updatePhoto() {
+  const photo = el('reference');
+  const part = pointer && view?.photoAt(pointer.x, pointer.y);
+  const launch = point?.launch && t === first && el('path-hover').hidden;
+  const kind = part || (launch && 'launch');
+  if (!kind) {
+    if (!photo.hidden) photo.hidden = true;
+    return;
+  }
+  if (photo.dataset.photo !== kind) {
+    photo.dataset.photo = kind;
+    photo.alt = photoAlt[kind];
+    photo.src = './photos/' + kind + '.webp';
+  }
+  // Leave the cursor and the selected point clear at very close zoom levels.
+  const x = part ? pointer.x : view?.launchPixel?.x;
+  photo.classList.toggle('left', view?.w > 720 && x > view.w * 0.7);
+  if (photo.hidden) photo.hidden = false;
+}
 function clearPathHover() {
   pointer = null;
   el('path-hover').hidden = el('path-dot').hidden = el('path-tick').hidden = true;
   el('space').classList.remove('inspecting');
+  updatePhoto();
 }
 function updatePathHover() {
   if (!pointer || !view || !replay) return;
-  const hit = closestPathPoint(view.routeSegments, pointer.x, pointer.y);
+  const hit = view.pathAt(pointer.x, pointer.y);
   const tip = el('path-hover'), dot = el('path-dot'), tick = el('path-tick');
   if (!hit && tip.hidden) return;
   tip.hidden = dot.hidden = tick.hidden = !hit;
@@ -288,6 +323,7 @@ function updatePathHover() {
   if (!hit) return;
   const p = sample(replay, hit.t);
   showReadings(p, 'path-');
+  el('path-launch').hidden = !p.launch;
   const time = Math.round(p.t);
   txt('path-time', day(time, true) + ' · ' + utc(time) + ' UTC');
   tip.classList.toggle('projected', !!p.projected);
@@ -295,37 +331,67 @@ function updatePathHover() {
   dot.style.top = hit.y + 'px';
   positionTick(tick, p);
   const width = tip.offsetWidth, height = tip.offsetHeight;
-  const left = hit.x + width + 24 < view.w ? hit.x + 16 : hit.x - width - 16;
+  let left = hit.x + 16, top = hit.y - height / 2;
+  // The launch card is taller. Place it west of the eastbound track
+  // when there's space beside or below the live readings.
+  if (p.launch && hit.x > width + 24) {
+    const bounds = el('place').parentElement.getBoundingClientRect();
+    const beside = hit.x - width - 16 > bounds.right + 12;
+    if (beside || bounds.bottom + height + 116 < view.h) {
+      left = hit.x - width - 16;
+      if (!beside) top = Math.max(top, bounds.bottom + 12);
+    }
+  }
+  if (left + width + 8 > view.w) left = hit.x - width - 16;
   tip.style.left = clamp(left, 8, view.w - width - 8) + 'px';
-  tip.style.top = clamp(hit.y - height / 2, 8, view.h - height - 8) + 'px';
+  tip.style.top = clamp(top, 8, view.h - height - 8) + 'px';
 }
 el('space').addEventListener('pointermove', e => {
   if (e.pointerType === 'touch' || e.buttons) return clearPathHover();
   pointer = { x: e.offsetX, y: e.offsetY };
   updatePathHover();
+  updatePhoto();
 });
 for (const event of ['pointerdown', 'pointerleave', 'pointercancel'])
   el('space').addEventListener(event, clearPathHover, { passive: true });
 window.addEventListener('blur', clearPathHover);
-function updateStatus() {
-  if (!point) return;
-  const heard = tracks[0].points.at(-1).t;
-  const age = Math.max(0, Date.now() / 1000 - heard);
+
+// Contact follows the radio's wall-clock timestamps, independent of playback
+// and whether the weather or WSPR services currently respond.
+function updateReception() {
+  if (lastHeard === undefined) return;
+  clearTimeout(receptionTimer);
+  const age = lastHeard == null ? Infinity : Date.now() / 1000 - lastHeard;
+  const online = age >= 0 && age < 30 * 60;
+  txt('reception', online ? 'online' : 'offline');
+  el('reception').classList.toggle('online', online);
+  if (lastHeard == null || age < 0) {
+    txt('feed', 'No messages');
+    el('connection').removeAttribute('title');
+    return;
+  }
   const days = Math.floor(age / 86400), hours = Math.floor(age / 3600) % 24, minutes = Math.floor(age / 60) % 60;
   const ageText = days ? days + 'd' + (hours ? ' ' + hours + 'h' : '')
     : hours ? hours + 'h' + (minutes ? ' ' + minutes + 'm' : '')
     : minutes ? minutes + 'm' : 'less than a minute';
-  txt('age', point.provisional ? 'Interpolated' : point.reconstructed ? 'Gap estimate' : point.projected ? 'Wind estimate' : point.gap ? 'Signal gap' : point.interpolated ? 'Interpolated' : 'Recorded fix');
+  txt('feed', 'Last heard ' + ageText + ' ago');
+  el('connection').title = day(lastHeard, true) + ' ' + utc(lastHeard) + ' UTC · ' +
+    (connected === null ? 'Local data' : connected ? 'WSPR Live' : 'Using saved reports');
+  // Wake at the next whole minute since contact, including the 30-minute cutoff.
+  receptionTimer = setTimeout(updateReception, Math.ceil((60 - age % 60) * 1000));
+  updateStatus();
+}
+function updateStatus() {
+  if (!point) return;
+  const age = Date.now() / 1000 - tracks[0].points.at(-1).t;
+  txt('age', point.provisional ? 'Interpolated' : point.reconstructed ? 'Gap estimate' : point.projected ? 'Wind estimate' : point.gap ? 'Signal gap' : point.launch ? 'Launch' : point.interpolated ? 'Interpolated' : 'Recorded fix');
   el('live').setAttribute('aria-pressed', follow);
   const showFix = follow && point.projected;
   el('live').title = showFix ? 'Return to the last reported fix' : 'Follow the latest position';
   const action = showFix ? 'Show fix' : connected === null
     ? (follow ? 'Last fix' : 'Latest')
-    : (follow ? (age > 1800 ? 'Last fix' : 'Live') : 'Go live');
+    : (follow ? (age >= 30 * 60 ? 'Last fix' : 'Live') : 'Go live');
   txt('live-label', action);
-  txt('feed', 'Last heard ' + ageText + ' ago');
-  el('connection').title = day(heard, true) + ' ' + utc(heard) + ' UTC · ' +
-    (connected === null ? 'Local data' : connected ? 'WSPR Live' : 'Using saved reports');
   const fix = track.points.at(-1);
   txt(
     'source',
@@ -342,7 +408,9 @@ function updateStatus() {
   );
 }
 let signature;
-function receive(list) {
+function receive(list, heard) {
+  lastHeard = heard;
+  updateReception();
   // Repeated polls should not move the camera or the playback cursor.
   const next = JSON.stringify(list);
   if (signature === next) return;
@@ -377,6 +445,14 @@ function scrubTo(time) {
   follow = false;
   setPlay(false);
   seek(time);
+}
+function seekAlongRoute(time) {
+  follow = false;
+  setPlay(false);
+  const to = clamp(Math.round(time), first, end);
+  if (to === t) return seek(to);
+  const fraction = Math.abs(to - t) / Math.max(1, end - first);
+  routeSeek = { from: t, to, elapsed: 0, duration: 0.42 + 0.78 * Math.sqrt(fraction) };
 }
 el('slider').oninput = e => scrubTo(Number(e.target.value));
 function showTimeHint(f, label, estimated) {
@@ -480,7 +556,7 @@ document.addEventListener('visibilitychange', () => {
 function scheduleNext(now, cam) {
   const wind = view.motion && cam.range < 150;
   const fps = Number(el('idle-rate').value);
-  if (playing || view.moving || (wind && !fps)) {
+  if (playing || routeSeek || view.moving || (wind && !fps)) {
     windDue = undefined;
     requestFrame();
     return;
@@ -505,18 +581,24 @@ function render(now) {
   rendering = true;
   const dt = previous == null ? 1 / 60 : Math.min(0.12, (now - previous) / 1000);
   previous = now;
-  if (playing) {
+  if (routeSeek) {
+    const change = routeSeek;
+    change.elapsed += dt;
+    const u = MathUtils.smootherstep(change.elapsed, 0, change.duration);
+    if (u === 1) routeSeek = null;
+    seek(u === 1 ? change.to : MathUtils.lerp(change.from, change.to, u));
+  } else if (playing) {
     const next = replay.find((p) => p.t > t);
     // Only unfilled gaps (such as ground tests) are skipped. Airborne
     // estimates already have a continuous timeline before winds arrive.
-    const atGap = next && (next.t - t >= GAP_SECONDS || point.gap);
+    const atGap = next && (next.t - t > GAP_SECONDS || point.gap);
     seek(atGap ? next.t : t + dt * parseInt(el('rate').value));
     if (t >= end) setPlay(false);
   }
   const oldSegments = view.routeSegments;
-  const cam = view.frame(point, track, dt, estimates, playing);
-  if (pointer && oldSegments !== view.routeSegments && (oldSegments.length || view.routeSegments.length))
-    updatePathHover();
+  const cam = view.frame(point, track, dt, estimates, playing || !!routeSeek);
+  if (pointer && oldSegments !== view.routeSegments) updatePathHover();
+  if (pointer || point.launch || !el('reference').hidden) updatePhoto();
   const hideLegend = !estimates.length || cam?.range < 100;
   if (el('legend').hidden !== hideLegend) el('legend').hidden = hideLegend;
   if (!el('preferences').hidden && view) txt('tile-status', view.earth.terrain.status);
@@ -532,7 +614,7 @@ try {
   view.motion = el('motion').checked = !matchMedia('(prefers-reduced-motion: reduce)').matches;
   el('idle-rate').disabled = !view.motion;
   view.onView = (name) => presets.forEach((b) => b.setAttribute('aria-pressed', b.dataset.mode === name));
-  view.onPathSelect = time => scrubTo(Math.round(time));
+  view.onPathSelect = seekAlongRoute;
   view.rig.ready.catch((e) => {
     console.error(e);
     message('Unable to load the probe. Reload to retry.');
@@ -565,9 +647,8 @@ liveFeed(receive, (ok, when) => {
     if (view) view.detail = false;
   }
   checked = when || -1;
-  updateStatus();
+  updateReception();
 }).catch((e) => {
   console.error(e);
   message('Flight history unavailable. Reload to retry.');
 });
-setInterval(updateStatus, 15000);

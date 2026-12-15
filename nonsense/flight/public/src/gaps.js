@@ -1,6 +1,6 @@
-// Retrospective wind reconstruction between two real WSPR positions.
-import { DEG, GAP_SECONDS, R, distance } from './data.js?v=2';
-import { advance, pressureLevels, windAt, windProfiles } from './wind.js?v=2';
+// Retrospective wind reconstruction between two known positions.
+import { DEG, GAP_SECONDS, R, distance } from './data.js?v=4';
+import { advance, pressureLevels, windAt, windProfiles } from './wind.js?v=3';
 
 const hour = 3600;
 const isoHour = t => new Date(t * 1000).toISOString().slice(0, 13) + ':00';
@@ -9,7 +9,7 @@ export function flightGaps(points) {
   const gaps = [];
   for (let i = 1; i < points.length; i++) {
     const a = points[i - 1], b = points[i];
-    if (b.t - a.t < GAP_SECONDS || a.alt < 100 || b.alt < 100 || a.variant !== b.variant) continue;
+    if (b.t - a.t <= GAP_SECONDS || (!a.launch && a.alt < 100) || b.alt < 100 || a.variant !== b.variant) continue;
     const key = [a.variant, a.t, a.lat, a.lon, a.alt, b.t, b.lat, b.lon, b.alt].join('/');
     gaps.push({ a, b, key });
   }
@@ -124,7 +124,8 @@ export function initialPath({ a, b, key }, archive) {
 }
 
 export async function reconstruct(a, b, signal, read = historicalWinds) {
-  const count = Math.ceil((b.t - a.t) / hour);
+  // Sample changing wind layers during ascent at most 500 vertical metres apart.
+  const count = Math.ceil(Math.max((b.t - a.t) / hour, Math.abs(b.alt - a.alt) / 500));
   const stations = Array.from({ length: count + 1 }, (_, i) => {
     const t = a.t + Math.round((b.t - a.t) * i / count);
     return { ...between(a, b, (t - a.t) / (b.t - a.t)), t };

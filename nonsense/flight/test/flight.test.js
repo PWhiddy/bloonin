@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { gunzipSync } from 'node:zlib';
-import { decode, tracks, epoch, sample, regionAt, distance, query } from '../public/src/data.js';
+import { decode, decodeReports, tracks, epoch, sample, regionAt, distance, query } from '../public/src/data.js';
 import { basis, normal, ephemeris } from '../public/src/earth.js';
 import { Vector3 } from '../public/lib/three.module.js';
 
@@ -35,6 +35,21 @@ test('call families, incomplete reports, duplicates and ambiguity', () => {
 test('partial late reports do not change last confirmed position', () => {
   const late = history.frames.filter((r) => r[0] < epoch('2026-12-13 23:00:00'));
   assert.equal(decode(history, late).at(-1).t, epoch('2026-12-13 18:16:00'));
+});
+test('last heard includes a valid partial message without advancing the fix', () => {
+  const t = dec[0].t;
+  const rows = history.frames.filter(r => r[0] >= t && r[0] < t + 480);
+  const message = [t + 600, 'ZL3XYZ', 'FN30', 1];
+  const invalid = [
+    [t + 720, 'UNKNOWN', 'FN30', 1],
+    [t + 840, 'ZL3XYZ', 'BAD', 1],
+    [t + 961, 'ZL3XYZ', 'FN30', 1],
+  ];
+  assert.equal(decodeReports(history, invalid).lastHeard, null);
+  assert.deepEqual(decodeReports(history, [message]), { lastHeard: message[0], fixes: [] });
+  assert.deepEqual(decodeReports(history, [message, ...rows, ...invalid]), {
+    lastHeard: message[0], fixes: [dec[0]],
+  });
 });
 test('local geography dataset distinguishes islands, oceans, lakes and countries', () => {
   const regions = JSON.parse(gunzipSync(fs.readFileSync('public/maps/regions.gz')));

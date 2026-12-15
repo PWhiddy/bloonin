@@ -1,6 +1,6 @@
 // Open-Meteo gives meteorological directions (where wind comes FROM).
 // Convert to east and north components before averaging across 0° or 360°.
-import { R, DEG, wrap, clamp } from './data.js?v=2';
+import { R, DEG, wrap, clamp } from './data.js?v=4';
 
 const levels = [
   [1000, 110], [975, 320], [950, 500], [925, 800], [900, 1000], [850, 1500],
@@ -29,6 +29,13 @@ export function windAt(hourly, pressures, altitude, t) {
     samples.sort((a, b) => a.h - b.h);
     const upper = samples.findIndex(v => v.h >= altitude);
     if (upper >= 0 && samples[upper].h === altitude) return samples[upper];
+    // The launch can be below the lowest pressure surface. In that case
+    // use the model's near-surface wind measured 10 m above local ground.
+    if (upper === 0) {
+      const speed = hourly.wind_speed_10m?.[i], from = hourly.wind_direction_10m?.[i];
+      if (Number.isFinite(speed) && speed >= 0 && speed <= 200 && Number.isFinite(from))
+        return { east: -speed * Math.sin(from * DEG), north: -speed * Math.cos(from * DEG) };
+    }
     if (upper < 1) throw Error('Wind data does not cover the reported altitude');
     const a = samples[upper - 1], b = samples[upper];
     return mix(a, b, (altitude - a.h) / (b.h - a.h));
@@ -52,6 +59,7 @@ export function pressureLevels(altitude) {
 export async function windProfiles(host, locations, pressures, window, signal) {
   const fields = pressures.flatMap(h =>
     ['wind_speed', 'wind_direction', 'geopotential_height'].map(name => name + '_' + h + 'hPa'));
+  if (locations.some(p => p.alt < 350)) fields.push('wind_speed_10m', 'wind_direction_10m');
   const query = new URLSearchParams({
     latitude: locations.map(p => p.lat.toFixed(2)).join(','),
     longitude: locations.map(p => p.lon.toFixed(2)).join(','),

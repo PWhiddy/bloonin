@@ -1,9 +1,11 @@
 import * as T from '../lib/three.module.js';
 import { GLTFLoader } from '../lib/GLTFLoader.js';
 import { MeshoptDecoder } from '../lib/meshopt_decoder.module.js';
-import { clamp } from './data.js';
+import { clamp } from './data.js?v=4';
 
 export const balloonCenter = 4.9512;
+const shell = new T.Sphere(new T.Vector3(0, balloonCenter, 0), 0.405);
+const wireEnd = new T.Vector3(0, -4.578, 0);
 
 async function loadRig() {
   const response = await fetch('./flight.glb.gz');
@@ -63,6 +65,9 @@ export class Rig {
     this.scene.add(this.sky, this.sun);
     this.pivot = new T.Group();
     this.scene.add(this.pivot);
+    this.photoTargets = { probe: [], balloon: [shell] };
+    this.pointerRay = new T.Raycaster();
+    this.inversePivot = new T.Matrix4();
     // Directional environment for specular daylight on foil, resin and film.
     const canvas = document.createElement('canvas');
     canvas.width = 1024;
@@ -103,6 +108,18 @@ export class Rig {
     texture.dispose();
     this.ready = loadRig()
       .then(({ scene }) => {
+        // Cache small boxes for the individual parts in the rig's own frame.
+        // The clear envelope uses its physical sphere, excluding the long wires.
+        scene.updateMatrixWorld(true);
+        scene.traverse(group => {
+          const probe = group.name.startsWith('Probe');
+          if (!probe && !group.name.startsWith('Envelope')) return;
+          group.traverse(part => {
+            if (!part.isMesh || (!probe && !/^(Valve|Tape)/.test(part.material.name))) return;
+            const box = new T.Box3().setFromObject(part).expandByScalar(0.001);
+            this.photoTargets[probe ? 'probe' : 'balloon'].push(box);
+          });
+        });
         this.pivot.add(scene);
         scene.traverse((o) => {
           if (!o.isMesh) return;
@@ -151,6 +168,19 @@ export class Rig {
         });
         onReady();
       });
+  }
+  hitsPhotoTarget(mode, camera, x, y, height) {
+    if (!this.pivot.children.length) return false;
+    this.pointerRay.setFromCamera({ x, y }, camera);
+    const ray = this.pointerRay.ray.applyMatrix4(this.inversePivot.copy(this.pivot.matrixWorld).invert());
+    if (mode === 'contraption') {
+      // Allow a nine-pixel margin along the thin wires in the moving rig's frame.
+      const metresPerPixel = 2 * ray.origin.length() / (height * camera.projectionMatrix.elements[5]);
+      return ray.intersectsSphere(shell) ||
+        ray.distanceSqToSegment(wireEnd, shell.center) <= (9 * metresPerPixel) ** 2;
+    }
+    return this.photoTargets[mode].some(shape =>
+      shape.isSphere ? ray.intersectsSphere(shape) : ray.intersectsBox(shape));
   }
   animate(t, dir, alt) {
     this.clock.value = t;

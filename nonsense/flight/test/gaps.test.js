@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { GAP_SECONDS, replayPoints, sample, tracks } from '../public/src/data.js';
+import { decodeReports, GAP_SECONDS, replayPoints, sample, tracks, withLaunch } from '../public/src/data.js';
 import { solarEvents } from '../public/src/earth.js';
 import { flightGaps, historicalWinds, initialPath, reconstruct } from '../public/src/gaps.js';
 import { advance } from '../public/src/wind.js';
@@ -56,14 +56,57 @@ test('a missing archive leaves an explicitly interpolated route until winds arri
   assert.ok(middle.lat > 0.3 && !middle.provisional);
 });
 
-test('only gaps of at least three hours between airborne fixes of the same variant qualify', () => {
-  const atLimit = { ...b, t: start + GAP_SECONDS };
+test('only gaps longer than one hour between airborne fixes of the same variant qualify', () => {
+  assert.equal(GAP_SECONDS, 3600);
+  const atLimit = { ...b, t: start + GAP_SECONDS + 1 };
   assert.equal(flightGaps([a, atLimit]).length, 1);
   assert.deepEqual(flightGaps([a, { ...atLimit, t: atLimit.t - 1 }]), []);
   assert.deepEqual(flightGaps([a, { ...b, variant: 'X' }]), []);
   assert.deepEqual(flightGaps([a, { ...b, alt: 12 }]), []);
   assert.deepEqual(flightGaps([{ ...a, alt: 12 }, b]), []);
   assert.notEqual(flightGaps([a, b])[0].key, flightGaps([a, { ...b, alt: b.alt + 1 }])[0].key);
+});
+
+test('the 08:10 EST launch joins the first WSPR fix with archived ascent winds', () => {
+  const history = JSON.parse(readFileSync('public/history.json'));
+  const { fixes, lastHeard } = decodeReports(history, history.frames);
+  const augmented = withLaunch(fixes);
+  assert.equal(augmented.length, fixes.length + 1);
+  assert.equal(withLaunch(augmented), augmented);
+  assert.ok(fixes.every(fix => !fix.launch));
+  const [flight, ...tests] = tracks(augmented);
+  assert.deepEqual(tests, tracks(fixes).slice(1));
+  const [a, b] = flight.points;
+  assert.ok(a.launch && !a.reports && !a.projected);
+  assert.deepEqual([a.t, a.lat, a.lon, a.alt, a.km], [1797167400, 40.694462, -73.963566, 30, 0]);
+  assert.equal(b.t - a.t, 8400);
+  assert.ok(lastHeard >= flight.points.at(-1).t);
+  const { intervals } = JSON.parse(readFileSync('public/winds.json'));
+  const paths = flightGaps(flight.points).map(gap => initialPath(gap, intervals));
+  const replay = replayPoints(flight.points, null, paths);
+  assert.equal(sample(replay, a.t), a);
+  const middle = sample(replay, a.t + 4200);
+  assert.ok(middle.reconstructed && !middle.provisional && !middle.launch && !middle.reports);
+  assert.equal(middle.alt, 3264);
+  assert.ok(Math.abs(middle.lat - 40.92533) < 0.0001);
+  assert.ok(Math.abs(middle.lon + 73.59597) < 0.0001);
+  const fix = sample(replay, b.t);
+  assert.deepEqual({ ...fix, km: b.km }, b);
+  assert.ok(fix.km > b.km);
+});
+
+test('the start of the ascent uses near-surface winds below the first pressure level', async t => {
+  const point = { t: start, lat: 40.69, lon: -73.96, alt: 30 };
+  t.mock.method(globalThis, 'fetch', async url => {
+    assert.match(new URL(url).searchParams.get('hourly'), /wind_speed_10m,wind_direction_10m/);
+    return Response.json({ hourly: {
+      time: [start], wind_speed_10m: [2], wind_direction_10m: [180],
+      wind_speed_1000hPa: [10], wind_direction_1000hPa: [270], geopotential_height_1000hPa: [230],
+    } });
+  });
+  const [wind] = await historicalWinds([point], signal);
+  assert.ok(Math.abs(wind.east) < 1e-9);
+  assert.equal(wind.north, 2);
 });
 
 test('wind reconstruction curves across the date line, resamples and preserves both fixes', async () => {
