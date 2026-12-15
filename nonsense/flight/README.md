@@ -1,8 +1,10 @@
 # Bloonin flight tracker
 
-This local WebGL 2 viewer follows the V1 balloon. Drag to orbit, scroll or pinch to zoom, or use the named camera views. **Route** fits the entire track. Mint connects reported positions. The line continues in amber through estimated intervals and after the last fix. The viewer shows altitude in feet, ground speed in mph and distance in miles.
+This local WebGL 2 viewer follows the V1 balloon. Drag to orbit, scroll or pinch to zoom, or use the named camera views. **Route** fits the entire track. Mint connects reported positions. Amber fills gaps and estimates drift from the last fix to the present. Gray dots trace the next 48 hours of forecast drift. The viewer shows altitude in feet, ground speed in mph and distance in miles.
 
 Hover over any visible section of the route to see its UTC time, location, coordinates, altitude, speed and distance. A thin white line marks that time on the timeline. Click or tap the route to pause playback and move smoothly along the flight to that time. Dragging still orbits the camera.
+
+On touchscreens, hold a point on the route to see its details without changing the playback time. Tap the model for a photo. Tap elsewhere to dismiss either preview.
 
 Hover over the model in **Probe**, **Balloon** or **Contraption** view to see the corresponding photograph. In **Contraption** view either wire also works. The launch photo appears when you hover over the start marker or move the slider to the beginning of the December flight. The four WebP files in `public/photos/` come from `IMG_1647.HEIC`, `IMG_2088.HEIC`, `Frame-13-12-2026-11-34-37.jpeg` and `Frame-13-12-2026-11-32-21.jpeg`, respectively.
 
@@ -24,7 +26,7 @@ The browser reads reports from WSPR Live, winds from Open-Meteo, imagery from Es
 
 ## Wind estimates
 
-The replay slider covers the entire flight through the latest wind estimate. Click the white marker to jump to the last report, or scrub and play through any amber interval to follow estimated positions. The map dims the portion of the track after the selected time.
+The replay slider extends through the end of the forecast. Click the white marker to jump to the last report, or scrub and play through the amber estimates and the gray **Forecasted** section. Live tracking stays at the current estimate, where the gray dots begin.
 
 **Show fix** returns to the last complete report. **Go live** resumes following the estimate. **Last heard** shows the age of the latest valid WSPR message, even while replaying an earlier time. Hover over it to see the UTC timestamp and data source. The probe is **online** for 30 minutes after each message, then **offline**. A single message updates this status. A new position still requires all four frames.
 
@@ -34,7 +36,9 @@ The browser requests [Open-Meteo pressure-level winds](https://open-meteo.com/en
 
 The viewer includes 14 archived wind samples for the initial climb and 19 for the December 13–14 Atlantic crossing in `public/winds.json`. It uses them only when the time, position, altitude and probe variant of both endpoints match. Other gaps request winds dynamically. While waiting for winds or if the service is unreachable, the viewer shows a direct great-circle route labelled **Interpolated**. It replaces that route when winds arrive.
 
-**Estimate current position** extends the slider beyond the last report. It assumes the balloon stays at its last altitude and moves with the wind. The estimate updates about once per minute and the tab reuses recent hourly profiles for up to 30 minutes. Uncertainty grows with time, especially during ascent or descent. If winds are missing, the last fix is below 328 ft or it is more than 48 hours old, the viewer stops at the last report.
+**Estimate now and forecast 48 hours** assumes the balloon stays at its last reported altitude and moves with the wind. The viewer estimates the current position, then requests hourly forecast winds along the expected route for the next two days. It updates about once per minute and reuses nearby hourly profiles in this tab for up to 30 minutes. Uncertainty grows with time, especially during ascent or descent.
+
+If future winds are unavailable, the slider ends at the current estimate. If winds since the last fix are missing, the last fix is below 328 ft or it is more than 48 hours old, the viewer stops at the last report.
 
 ### Optional local collector
 

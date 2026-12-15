@@ -1,10 +1,10 @@
 import { MathUtils } from '../lib/three.module.js';
-import { liveFeed, replayPoints, sample, geography, clamp, GAP_SECONDS } from './data.js?v=4';
-import { View } from './view.js?v=11';
+import { liveFeed, replayPoints, sample, geography, clamp, GAP_SECONDS } from './data.js?v=5';
+import { View } from './view.js?v=12';
 import { solarEvents } from './earth.js?v=10';
 import { icon } from './icons.js?v=8';
-import { maxAge, project } from './wind.js?v=3';
-import { flightGaps, initialPath, reconstruct } from './gaps.js?v=3';
+import { maxAge, project, forecastPath } from './wind.js?v=4';
+import { flightGaps, initialPath, reconstruct } from './gaps.js?v=4';
 
 const el = (id) => document.getElementById(id);
 const txt = (id, value) => {
@@ -22,7 +22,7 @@ let view,
   checked = null;
 let first, lastFix, end, replay, peak;
 let routeSeek = null, lastHeard, receptionTimer;
-let projection = null, weatherRequest, weatherKey, nextWeather = 0;
+let projection = null, outlook = null, weatherRequest, weatherKey, nextWeather = 0, retryOutlook = 0;
 let gaps = [], estimates = [], gapRequest, gapKey, retryGaps = 0;
 const gapCache = new Map();
 const savedWinds = fetch('./winds.json', { cache: 'no-store' })
@@ -61,6 +61,7 @@ function select(a, cursor) {
   first = track.points[0].t;
   lastFix = fix.t;
   el('mission').value = a.id;
+  el('mission').parentElement.dataset.short = 'V1 ' + a.variant + ' · ' + day(first);
   const key = [a.id, lastFix, fix.lat, fix.lon, fix.alt, fix.km].join('/');
   if (key !== weatherKey) {
     clearWind();
@@ -137,8 +138,10 @@ function positionTick(tick, p) {
 }
 
 function timeline(cursor) {
-  replay = replayPoints(track.points, projection, gaps);
-  estimates = projection ? [...gaps, projection] : gaps;
+  replay = replayPoints(track.points, projection, gaps, outlook);
+  const past = projection ? [...gaps, projection] : gaps;
+  estimates = outlook ? [...past, outlook] : past;
+  el('forecast-key').hidden = !outlook;
   txt('estimate-key', gaps.some(path => path[1].provisional) ? 'Estimated' : 'Wind estimate');
   end = replay.at(-1).t;
   const span = Math.max(1, end - first);
@@ -150,11 +153,12 @@ function timeline(cursor) {
   if (slider.disabled && playing) setPlay(false);
   const scrub = el('scrub');
   scrub.style.setProperty('--split', (projection ? split : 1) * 100 + '%');
-  scrub.classList.toggle('has-forecast', !!projection);
+  scrub.classList.toggle('has-projection', !!projection);
+  scrub.classList.toggle('has-forecast', !!outlook);
   const same = day(first) === day(end);
   const label = time => (same ? '' : day(time) + ' · ') + utc(time).slice(0, 5);
   txt('start', label(first));
-  txt('finish', (projection ? 'Est. ' : '') + label(end));
+  txt('finish', (outlook ? '+48h · ' : projection ? 'Est. ' : '') + label(end));
   el('fix-mark').title = 'Last report · ' + day(lastFix, true) + ' ' + utc(lastFix) + ' UTC';
   peak = Math.max(50, ...track.points.map(p => p.alt));
   const path = points => 'M' + points.map(p =>
@@ -169,11 +173,14 @@ function timeline(cursor) {
   }
   el('topline').setAttribute('d', reported.map(path).join(''));
   el('profile').setAttribute('d', reported.map(area).join(''));
-  el('forecast-line').setAttribute('d', estimates.map(path).join(''));
-  el('forecast-area').setAttribute('d', estimates.map(area).join(''));
+  el('estimate-line').setAttribute('d', past.map(path).join(''));
+  el('estimate-area').setAttribute('d', past.map(area).join(''));
+  el('forecast-line').setAttribute('d', outlook ? path(outlook) : '');
+  el('forecast-area').setAttribute('d', outlook ? area(outlook) : '');
   const sections = [
     ...reported.map(run => [run, 'var(--mint)']),
-    ...estimates.map(run => [run, 'var(--amber)']),
+    ...past.map(run => [run, 'var(--amber)']),
+    ...(outlook ? [[outlook, 'var(--forecast)']] : []),
   ].sort(([a], [b]) => a[0].t - b[0].t);
   const stops = sections.map(([run, color]) => {
     const start = x(run[0]) / 10 + '%', end = x(run.at(-1)) / 10 + '%';
@@ -182,14 +189,15 @@ function timeline(cursor) {
   scrub.style.setProperty('--sections', 'linear-gradient(to right,' + stops.join(',') + ')');
   drawSunEvents(span);
   el('hover').hidden = true;
-  seek(cursor ?? end);
+  // Live follows the join between the amber estimate and the gray forecast.
+  seek(cursor ?? projection?.at(-1).t ?? lastFix);
 }
 
 function clearWind() {
   weatherRequest?.abort();
   weatherRequest = null;
-  projection = null;
-  nextWeather = 0;
+  projection = outlook = null;
+  nextWeather = retryOutlook = 0;
 }
 
 // Following controls the cursor. Pausing or scrubbing keeps the same forecast.
@@ -214,11 +222,30 @@ async function updateWind() {
   try {
     const path = await project(fix, now, request.signal);
     if (request.signal.aborted) return;
-    projection = path.length > 1 ? path : null;
-    txt('wind-status', 'The amber section estimates drift since the last report at ' + utc(lastFix) + ' UTC.');
+    if (!outlook) {
+      // Make the present available as soon as possible on first load.
+      projection = path;
+      timeline(follow ? null : t);
+    }
+    let future = null;
+    if (now >= retryOutlook) {
+      if (!outlook) txt('wind-status', 'Loading the next 48 hours of forecast winds…');
+      try {
+        future = await forecastPath(path.at(-1), request.signal);
+      } catch (error) {
+        if (request.signal.aborted) return;
+        retryOutlook = now + 300;
+        console.warn('Future winds unavailable', error);
+      }
+    }
+    if (request.signal.aborted) return;
+    projection = path;
+    outlook = future;
+    txt('wind-status', 'Amber estimates drift since ' + utc(lastFix) + ' UTC. ' +
+      (outlook ? 'Gray dots forecast the next 48 hours.' : 'The 48-hour forecast is unavailable.'));
   } catch (error) {
     if (request.signal.aborted) return;
-    projection = null;
+    projection = outlook = null;
     txt('wind-status', 'Winds unavailable. Showing the last reported fix.');
     console.warn('Wind estimate paused', error);
   } finally {
@@ -252,7 +279,9 @@ function showReadings(p, prefix = '') {
   const source = el(prefix + 'estimate');
   source.hidden = !projected && !atLaunch;
   source.classList.toggle('launch', atLaunch);
-  txt(prefix + 'estimate', atLaunch ? 'Launch' : p.provisional ? 'Interpolated · no wind data' : reconstructed ? 'Historical winds' : 'Wind estimate');
+  source.classList.toggle('forecasted', !!p.forecasted);
+  txt(prefix + 'estimate', atLaunch ? 'Launch' : p.forecasted ? 'Forecasted' :
+    p.provisional ? 'Interpolated · no wind data' : reconstructed ? 'Historical winds' : 'Wind estimate');
   txt(prefix + 'alt-label', reconstructed ? 'Est. altitude' : projected ? 'Last altitude' : 'Altitude');
   txt(prefix + 'speed-label', projected ? 'Est. speed' : 'Ground speed');
   txt(prefix + 'distance-label', projected ? 'Est. distance' : 'Distance');
@@ -270,18 +299,19 @@ function seek(when) {
   const estimated = !!point.projected;
   el('slider').value = t;
   el('slider').classList.toggle('projected', estimated);
+  el('slider').classList.toggle('forecasted', !!point.forecasted);
   el('slider').style.setProperty('--pct', (end === first ? 1 : (t - first) / (end - first)) * 100 + '%');
   txt('clock', utc(point.t) + ' UTC');
   txt('stamp', day(point.t, true));
   el('slider').setAttribute('aria-valuetext', day(t, true) + ' ' + utc(t) + ' UTC, ' + feet(point.alt) + ' ft' +
-    (point.provisional ? ', interpolated' : estimated ? ', wind estimate' : ''));
+    (point.forecasted ? ', forecasted' : point.provisional ? ', interpolated' : estimated ? ', wind estimate' : ''));
   updateStatus();
   requestFrame();
 }
 
 // Hover is independent of playback. Updating the tooltip on a stationary
 // globe doesn't require redrawing the scene or the route canvas.
-let pointer = null;
+let pointer = null, tappedPhoto = null;
 const photoAlt = {
   probe: 'Solar-powered probe on a digital scale',
   balloon: 'Clear balloon with a hand-drawn tree',
@@ -290,7 +320,7 @@ const photoAlt = {
 };
 function updatePhoto() {
   const photo = el('reference');
-  const part = pointer && view?.photoAt(pointer.x, pointer.y);
+  const part = tappedPhoto || (pointer && view?.photoAt(pointer.x, pointer.y));
   const launch = point?.launch && t === first && el('path-hover').hidden;
   const kind = part || (launch && 'launch');
   if (!kind) {
@@ -303,19 +333,21 @@ function updatePhoto() {
     photo.src = './photos/' + kind + '.webp';
   }
   // Leave the cursor and the selected point clear at very close zoom levels.
-  const x = part ? pointer.x : view?.launchPixel?.x;
+  const x = part ? pointer?.x : view?.launchPixel?.x;
   photo.classList.toggle('left', view?.w > 720 && x > view.w * 0.7);
   if (photo.hidden) photo.hidden = false;
 }
 function clearPathHover() {
-  pointer = null;
+  pointer = tappedPhoto = null;
   el('path-hover').hidden = el('path-dot').hidden = el('path-tick').hidden = true;
   el('space').classList.remove('inspecting');
   updatePhoto();
 }
 function updatePathHover() {
   if (!pointer || !view || !replay) return;
-  const hit = view.pathAt(pointer.x, pointer.y);
+  showPathHit(view.pathAt(pointer.x, pointer.y));
+}
+function showPathHit(hit) {
   const tip = el('path-hover'), dot = el('path-dot'), tick = el('path-tick');
   if (!hit && tip.hidden) return;
   tip.hidden = dot.hidden = tick.hidden = !hit;
@@ -327,6 +359,7 @@ function updatePathHover() {
   const time = Math.round(p.t);
   txt('path-time', day(time, true) + ' · ' + utc(time) + ' UTC');
   tip.classList.toggle('projected', !!p.projected);
+  tip.classList.toggle('forecasted', !!p.forecasted);
   dot.style.left = hit.x + 'px';
   dot.style.top = hit.y + 'px';
   positionTick(tick, p);
@@ -343,17 +376,30 @@ function updatePathHover() {
     }
   }
   if (left + width + 8 > view.w) left = hit.x - width - 16;
+  if (left < 8 && hit.x + width + 24 > view.w) {
+    left = hit.x - width / 2;
+    top = hit.y >= height + 28 ? hit.y - height - 20 : hit.y + 20;
+  }
   tip.style.left = clamp(left, 8, view.w - width - 8) + 'px';
   tip.style.top = clamp(top, 8, view.h - height - 8) + 'px';
 }
 el('space').addEventListener('pointermove', e => {
-  if (e.pointerType === 'touch' || e.buttons) return clearPathHover();
+  if (e.pointerType === 'touch') return;
+  if (e.buttons) return clearPathHover();
   pointer = { x: e.offsetX, y: e.offsetY };
   updatePathHover();
   updatePhoto();
 });
-for (const event of ['pointerdown', 'pointerleave', 'pointercancel'])
-  el('space').addEventListener(event, clearPathHover, { passive: true });
+// Touch has no hover. Leave the photo or held route details visible until
+// the next interaction, even after the browser releases pointer capture.
+document.addEventListener('pointerdown', e => {
+  if (e.pointerType === 'touch' || e.target === el('space')) clearPathHover();
+}, { capture: true, passive: true });
+el('space').addEventListener('pointerleave', e => {
+  if (e.pointerType !== 'touch') clearPathHover();
+});
+el('space').addEventListener('pointercancel', clearPathHover);
+window.addEventListener('resize', clearPathHover);
 window.addEventListener('blur', clearPathHover);
 
 // Contact follows the radio's wall-clock timestamps, independent of playback
@@ -363,10 +409,12 @@ function updateReception() {
   clearTimeout(receptionTimer);
   const age = lastHeard == null ? Infinity : Date.now() / 1000 - lastHeard;
   const online = age >= 0 && age < 30 * 60;
+  el('feed').classList.toggle('recent', age >= 0 && age < 60);
   txt('reception', online ? 'online' : 'offline');
   el('reception').classList.toggle('online', online);
   if (lastHeard == null || age < 0) {
     txt('feed', 'No messages');
+    txt('heard-at', '');
     el('connection').removeAttribute('title');
     return;
   }
@@ -377,6 +425,7 @@ function updateReception() {
   txt('feed', 'Last heard ' + ageText + ' ago');
   el('connection').title = day(lastHeard, true) + ' ' + utc(lastHeard) + ' UTC · ' +
     (connected === null ? 'Local data' : connected ? 'WSPR Live' : 'Using saved reports');
+  txt('heard-at', 'Last heard ' + el('connection').title);
   // Wake at the next whole minute since contact, including the 30-minute cutoff.
   receptionTimer = setTimeout(updateReception, Math.ceil((60 - age % 60) * 1000));
   updateStatus();
@@ -384,7 +433,9 @@ function updateReception() {
 function updateStatus() {
   if (!point) return;
   const age = Date.now() / 1000 - tracks[0].points.at(-1).t;
-  txt('age', point.provisional ? 'Interpolated' : point.reconstructed ? 'Gap estimate' : point.projected ? 'Wind estimate' : point.gap ? 'Signal gap' : point.launch ? 'Launch' : point.interpolated ? 'Interpolated' : 'Recorded fix');
+  txt('age', point.forecasted ? 'Forecasted' : point.provisional ? 'Interpolated' :
+    point.reconstructed ? 'Gap estimate' : point.projected ? 'Wind estimate' :
+    point.gap ? 'Signal gap' : point.launch ? 'Launch' : point.interpolated ? 'Interpolated' : 'Recorded fix');
   el('live').setAttribute('aria-pressed', follow);
   const showFix = follow && point.projected;
   el('live').title = showFix ? 'Return to the last reported fix' : 'Follow the latest position';
@@ -455,11 +506,12 @@ function seekAlongRoute(time) {
   routeSeek = { from: t, to, elapsed: 0, duration: 0.42 + 0.78 * Math.sqrt(fraction) };
 }
 el('slider').oninput = e => scrubTo(Number(e.target.value));
-function showTimeHint(f, label, estimated) {
+function showTimeHint(f, label, p) {
   const width = el('slider').parentElement.clientWidth;
   const hint = el('hover');
   txt('hover', label);
-  hint.classList.toggle('projected', !!estimated);
+  hint.classList.toggle('projected', !!p?.projected);
+  hint.classList.toggle('forecasted', !!p?.forecasted);
   hint.hidden = false;
   const margin = Math.min(width, hint.offsetWidth) / 2;
   hint.style.left = clamp(f * width, margin, width - margin) + 'px';
@@ -473,7 +525,7 @@ function drawSunEvents(span) {
     marker.className = type;
     positionTick(marker, sample(replay, time));
     marker.setAttribute('aria-label', label);
-    marker.onpointerenter = marker.onfocus = () => showTimeHint(f, label, false);
+    marker.onpointerenter = marker.onfocus = () => showTimeHint(f, label);
     marker.onpointerleave = marker.onblur = () => (el('hover').hidden = true);
     marker.onclick = () => scrubTo(time);
     return marker;
@@ -487,8 +539,8 @@ el('slider').onpointermove = (e) => {
     s = first + f * (end - first);
   const hovered = sample(replay, s);
   showTimeHint(f, (day(first) === day(end) ? '' : day(s) + ' · ') + utc(s).slice(0, 5) +
-    ' · ' + feet(hovered.alt) + ' ft' + (hovered.provisional ? ' · Interpolated' : hovered.projected ? ' · Est.' : ''),
-    hovered.projected);
+    ' · ' + feet(hovered.alt) + ' ft' + (hovered.forecasted ? ' · Forecasted' :
+      hovered.provisional ? ' · Interpolated' : hovered.projected ? ' · Est.' : ''), hovered);
 };
 el('slider').onpointerleave = () => (el('hover').hidden = true);
 el('fix-mark').onclick = () => scrubTo(lastFix);
@@ -615,6 +667,8 @@ try {
   el('idle-rate').disabled = !view.motion;
   view.onView = (name) => presets.forEach((b) => b.setAttribute('aria-pressed', b.dataset.mode === name));
   view.onPathSelect = seekAlongRoute;
+  view.onPathHold = hit => { showPathHit(hit); updatePhoto(); };
+  view.onPhotoTap = part => { tappedPhoto = part; updatePhoto(); };
   view.rig.ready.catch((e) => {
     console.error(e);
     message('Unable to load the probe. Reload to retry.');

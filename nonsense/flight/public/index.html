@@ -25,7 +25,7 @@
     <meta name="theme-color" content="#091927" />
     <link rel="icon" type="image/svg+xml" href="./mark.svg?v=2" />
     <link rel="preload" href="./flight.glb.gz" as="fetch" crossorigin />
-    <link rel="stylesheet" href="./style.css?v=11" />
+    <link rel="stylesheet" href="./style.css?v=12" />
   </head>
   <body>
     <main id="stage" aria-label="Bloonin balloon tracker">
@@ -46,6 +46,7 @@
         </div>
         <div class="connection" id="connection" role="status">
           <span id="feed">Listening…</span>
+          <span id="recent">Last heard &lt;1m ago</span>
           <span id="reception"></span>
         </div>
         <button
@@ -128,7 +129,7 @@
         <label>Cloud cover<input type="checkbox" checked id="clouds" /></label>
         <label>Stream terrain<input type="checkbox" checked id="detail" /></label>
         <small id="tile-status"></small>
-        <label>Estimate current position<input type="checkbox" checked id="predict" /></label>
+        <label>Estimate now and forecast 48 hours<input type="checkbox" checked id="predict" /></label>
         <p id="wind-status" role="status"></p>
         <label>Estimate gaps over 1 hour<input type="checkbox" checked id="fill-gaps" /></label>
         <p id="gap-status" role="status"></p>
@@ -142,7 +143,9 @@
             </select><i data-icon="down"></i>
           </span>
         </label>
-        <p>Drag to orbit. Scroll or pinch to zoom. Double-click for the probe.</p>
+        <p class="mouse-help">Drag to orbit. Scroll or pinch to zoom. Double-click for the probe.</p>
+        <p class="touch-help">Drag to orbit or pinch to zoom. Tap the model for a photo. Hold the route for details or tap it to jump to that time. Tap elsewhere to dismiss.</p>
+        <p class="touch-help" id="heard-at"></p>
         <p id="source"></p>
         <p>Ground speed is averaged between fixes. Cloud cover and wind motion are illustrative.</p>
         <a href="credits.html" target="_blank" rel="noopener">Data and map credits</a>
@@ -157,7 +160,10 @@
             <button data-mode="route">Route</button>
             <button data-mode="globe">Earth</button>
           </nav>
-          <div id="legend" hidden><span>Reported</span><span id="estimate-key">Wind estimate</span></div>
+          <div id="legend" hidden>
+            <span>Reported</span><span id="estimate-key">Wind estimate</span>
+            <span id="forecast-key" hidden>Forecasted</span>
+          </div>
         </div>
         <section class="timeline" aria-label="Flight replay">
           <div class="controls">
@@ -186,6 +192,8 @@
               <svg viewBox="0 0 1000 48" preserveAspectRatio="none" aria-hidden="true">
                 <path id="profile" />
                 <path id="topline" />
+                <path id="estimate-area" />
+                <path id="estimate-line" />
                 <path id="forecast-area" />
                 <path id="forecast-line" />
               </svg>
@@ -212,6 +220,6 @@
         </div>
       </footer>
     </main>
-    <script type="module" src="./src/main.js?v=11"></script>
+    <script type="module" src="./src/main.js?v=12"></script>
   </body>
 </html>

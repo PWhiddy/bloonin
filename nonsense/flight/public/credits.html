@@ -51,7 +51,8 @@
       Wind estimates use hourly pressure-level winds and geopotential heights.
       During gaps, the viewer uses <a href="https://open-meteo.com/en/docs/historical-forecast-api">archived forecasts</a>
       and interpolates altitude between the two GPS fixes. If wind data is missing, the viewer labels the direct route
-      as interpolated. After the latest fix, it holds the last reported altitude constant.
+      as interpolated. The current position estimate and the 48-hour forecast both assume
+      the balloon stays at the last reported altitude.
     </p>
     <h2>Earth and sky</h2>
     <p>

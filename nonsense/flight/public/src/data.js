@@ -115,7 +115,9 @@ export function tracks(fixes) {
 
 // The wind path starts with the last fix. Keep that boundary exactly once
 // in the replay sequence and leave the receiver's points untouched.
-export function replayPoints(points, projection, gaps = []) {
+export function replayPoints(points, projection, gaps = [], outlook = null) {
+  if (outlook?.length > 1 && projection?.length > 1 && projection.at(-1).t === outlook[0].t)
+    projection = projection.concat(outlook.slice(1));
   const forward = projection?.length > 1 && projection[0].t === points.at(-1).t;
   if (!gaps.length) return forward ? points.concat(projection.slice(1)) : points;
   const byStart = new Map(gaps.map(path => [path[0].t, path]));
@@ -153,7 +155,7 @@ export function sample(points, t) {
   const reconstructed = a.reconstructed || b.reconstructed;
   const projected = reconstructed || b.projected;
   return {
-    ...(projected ? { projected: true, reconstructed, provisional: a.provisional || b.provisional }
+    ...(projected ? { projected: true, forecasted: b.forecasted, reconstructed, provisional: a.provisional || b.provisional }
       : a.launch ? { variant: a.variant } : a),
     t,
     lat: lerp('lat'),

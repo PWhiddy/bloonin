@@ -1,7 +1,7 @@
 import * as T from '../lib/three.module.js';
 import { Earth, normal, basis } from './earth.js?v=10';
 import { Rig, balloonCenter, fitRigCamera } from './rig.js?v=11';
-import { R, DEG, clamp, GAP_SECONDS } from './data.js?v=4';
+import { R, DEG, clamp, GAP_SECONDS } from './data.js?v=5';
 const vec = (...a) => new T.Vector3(...a);
 const tween = (a, b, t) => a + (b - a) * t;
 const xyz = (p) => normal(p.lat, p.lon).multiplyScalar(R + p.alt);
@@ -97,20 +97,33 @@ export class View {
     );
     // Keep the time under the pointer at press, even during playback.
     // A drag or second finger cancels the selection and controls the camera.
-    let press = null;
+    let press = null, holdTimer, touch = false;
     const isClick = e => press?.id === e.pointerId &&
-      Math.hypot(e.clientX - press.x, e.clientY - press.y) <= 4;
+      Math.hypot(e.clientX - press.x, e.clientY - press.y) <= (press.touch ? 9 : 4);
+    const cancelPress = () => {
+      clearTimeout(holdTimer);
+      if (press?.held) this.onPathHold?.(null);
+      press = null;
+    };
     canvas.addEventListener('pointerdown', (e) => {
+      cancelPress();
+      touch = e.pointerType === 'touch';
       canvas.setPointerCapture(e.pointerId);
       this.pending.set(e.pointerId, [e.clientX, e.clientY]);
-      const hit = e.button === 0 && this.pending.size === 1 &&
-        this.pathAt(e.offsetX, e.offsetY);
-      press = hit ? { id: e.pointerId, x: e.clientX, y: e.clientY, t: hit.t } : null;
+      if (e.button !== 0 || this.pending.size !== 1) return;
+      const part = touch && this.photoAt(e.offsetX, e.offsetY);
+      const hit = !part && this.pathAt(e.offsetX, e.offsetY, touch);
+      if (!part && !hit) return;
+      press = { id: e.pointerId, x: e.clientX, y: e.clientY, touch, part, hit };
+      if (touch && hit) holdTimer = setTimeout(() => {
+        press.held = true;
+        this.onPathHold?.(hit);
+      }, 380);
     });
     canvas.addEventListener('pointermove', (e) => {
       const a = this.pending.get(e.pointerId);
       if (!a || isClick(e)) return;
-      press = null;
+      if (press) cancelPress();
       const b = [e.clientX, e.clientY],
         other = [...this.pending.entries()].find(([id]) => id !== e.pointerId)?.[1];
       if (other) {
@@ -122,10 +135,15 @@ export class View {
     for (const name of ['pointerup', 'lostpointercapture', 'pointercancel'])
       canvas.addEventListener(name, (e) => {
         this.pending.delete(e.pointerId);
-        if (name === 'pointerup' && isClick(e)) this.onPathSelect?.(press.t);
-        if (press?.id === e.pointerId) press = null;
+        if (press?.id !== e.pointerId) return;
+        if (name !== 'pointerup' || !isClick(e)) return cancelPress();
+        clearTimeout(holdTimer);
+        if (press.part) this.onPhotoTap?.(press.part);
+        else if (!press.held) this.onPathSelect?.(press.hit.t);
+        press = null;
       });
-    canvas.addEventListener('dblclick', () => this.select('probe'));
+    // A long press followed by a tap can synthesize a double-click.
+    canvas.addEventListener('dblclick', () => { if (!touch) this.select('probe'); });
     canvas.addEventListener('keydown', (e) => {
       const d = { ArrowLeft: [-0.12, 0], ArrowRight: [0.12, 0], ArrowUp: [0, 0.12], ArrowDown: [0, -0.12] }[
         e.key
@@ -138,10 +156,10 @@ export class View {
       if (e.key === '-') this.zoom(1.48);
     });
   }
-  pathAt(x, y) {
+  pathAt(x, y, touch = false) {
     const start = this.launchPixel;
-    if (start && Math.hypot(x - start.x, y - start.y) <= 6) return start;
-    return closestPathPoint(this.routeSegments, x, y);
+    if (start && Math.hypot(x - start.x, y - start.y) <= (touch ? 10 : 6)) return start;
+    return closestPathPoint(this.routeSegments, x, y, touch ? 18 : 12);
   }
   photoAt(x, y) {
     const part = this.mode === 'rig' ? 'contraption' : this.mode === 'balloon' ? 'balloon' : 'probe';
@@ -157,7 +175,7 @@ export class View {
   }
   zoom(f) {
     this.transition = null;
-    this.goal.range = clamp(this.goal.range * f, this.mode === 'balloon' ? 0.46 : 0.097, 35000000);
+    this.goal.range = clamp(this.goal.range * f, this.mode === 'balloon' ? 0.46 : 0.097, this.maxRange);
     if (this.mode === 'rig' && this.goal.range < 8) {
       this.goal.focus = 0;
       this.mode = 'probe';
@@ -174,6 +192,10 @@ export class View {
   resize() {
     this.w = this.canvas.clientWidth;
     this.h = this.canvas.clientHeight;
+    this.mobile = matchMedia('(max-width: 720px), (pointer: coarse)').matches;
+    // A tall phone needs extra room to frame Earth. Keep the preset inside
+    // the zoom limits so that zooming out can never move the camera closer.
+    this.maxRange = this.mobile && this.h > this.w ? 45000000 : 35000000;
     const dpr = Math.min(devicePixelRatio, 1.75, Math.sqrt(2300000 / (this.w * this.h)));
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(this.w, this.h, false);
@@ -191,12 +213,10 @@ export class View {
       this.w,
       this.h,
     );
-    if (this.goal) {
-      if (this.path && this.mode === 'route') {
-        this.path = null;
-        this.fitRange = 0;
-      } else this.select(this.mode);
-    }
+    // The route fit depends on aspect ratio, even when the user rotates
+    // the phone in a close-up before switching to Route.
+    this.path = null;
+    if (this.goal && this.mode !== 'route') this.select(this.mode);
     this.invalidate();
   }
   select(name, instant = false) {
@@ -204,9 +224,17 @@ export class View {
       correction = this.h / this.w;
     this.mode = name;
     const wide = ['route', 'globe'].includes(name);
-    const factor =
+    let factor =
       name === 'rig' ? (this.w < 700 ? 1.34 : 1.04) : Math.max(1, (wide ? 1.1 : 0.96) * correction);
-    const range = name === 'route' ? this.fitRange || 750000 : spacing[name] * factor;
+    if (name === 'rig' && this.w < 700 && this.h > this.w) {
+      // Leave space above the balloon for all three readings plus the
+      // estimate status, even if it appears after this preset is selected.
+      const top = document.querySelector('.readings').getBoundingClientRect().top + 128;
+      const available = Math.max(80, this.h * 0.463 - top);
+      factor = Math.max(factor, 0.33 * this.h / available);
+    }
+    let range = name === 'route' ? this.fitRange || 750000 : spacing[name] * factor;
+    if (name === 'globe' && this.mobile) range = Math.min(range, this.maxRange * 0.9);
     this.goal = {
       yaw,
       pitch,
@@ -237,7 +265,7 @@ export class View {
       const span = box.getSize(vec()).length();
       const oldRange = this.fitRange;
       this.fitRange = Math.max(160, span * 1.94 * Math.max(1, 1.28 / this.camera.aspect));
-      this.fitRange = Math.min(27800000, this.fitRange);
+      this.fitRange = Math.min(this.mobile && this.camera.aspect < 0.5 ? 32000000 : 27800000, this.fitRange);
       if (this.mode === 'route' && this.fitRange !== oldRange) this.goal.range = this.fitRange;
     }
     if (this.transition) {
@@ -343,7 +371,12 @@ export class View {
       x.stroke();
       x.globalAlpha = 1;
     }
-    if (cam.range < 22) return;
+    // On small screens the preset has to pull back past the usual route
+    // threshold. Keep the position marker from covering the probe.
+    if (cam.range < 22 || (this.mode === 'rig' && this.w < 700 && cam.range < 50)) {
+      this.pulse.hidden = true;
+      return;
+    }
     const alpha = clamp((cam.range - 22) / 22, 0, 1);
     const ec = camera.position.clone().add(vec(0, R + p.alt, 0));
     const pos = (point) => {
@@ -430,21 +463,28 @@ export class View {
         disk(node, 2.2, '#cdfefe');
       }
     if (this.estimates.length) {
-      const drift = (points, opacity) => {
+      const drift = (points, opacity, forecasted = false) => {
         if (points.length < 2) return;
         const line = new Path2D();
         let last = null;
         for (const sample of points) last = trace(line, last, pos(sample));
         x.globalAlpha = alpha * opacity;
-        x.lineWidth = 5;
-        x.strokeStyle = '#281708bb';
+        if (forecasted) x.setLineDash([0.1, 7]);
+        x.lineWidth = forecasted ? 5.4 : 5;
+        x.strokeStyle = forecasted ? '#101820bd' : '#281708bb';
         x.stroke(line);
-        x.lineWidth = 2.8;
-        x.strokeStyle = '#ffbc62';
+        x.lineWidth = forecasted ? 3.2 : 2.8;
+        x.strokeStyle = forecasted ? '#c4c8ce' : '#ffbc62';
         x.stroke(line);
+        if (forecasted) x.setLineDash([]);
       };
       for (const segment of this.estimates) {
         const first = segment[0], last = segment.at(-1);
+        if (last.forecasted) {
+          // A single stroke keeps the dots anchored as the replay cursor moves.
+          drift(segment, 1, true);
+          continue;
+        }
         if (p.t >= last.t) drift(segment, 1);
         else if (p.t <= first.t) drift(segment, 0.48);
         else {
@@ -482,11 +522,12 @@ export class View {
     this.pulse.hidden = !mark;
     if (mark) {
       this.pulse.classList.toggle('projected', !!p.projected);
+      this.pulse.classList.toggle('forecasted', !!p.forecasted);
       this.pulse.style.left = mark.x + 'px';
       this.pulse.style.top = mark.y + 'px';
       disk(mark, 9, '#132430');
       disk(mark, 7, '#ebffff');
-      disk(mark, 5, p.projected ? '#ffae4a' : '#16d9ad');
+      disk(mark, 5, p.forecasted ? '#9098a3' : p.projected ? '#ffae4a' : '#16d9ad');
     }
     x.restore();
   }

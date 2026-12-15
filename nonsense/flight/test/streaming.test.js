@@ -5,7 +5,7 @@ import { R, distance, replayPoints, sample } from '../public/src/data.js';
 import { basis, normal } from '../public/src/earth.js';
 import { visibleTiles, tile, parent, region } from '../public/src/lod.js';
 import { loadTile, Terrain } from '../public/src/terrain.js';
-import { windAt, project, maxAge } from '../public/src/wind.js';
+import { windAt, project, forecastPath, maxAge } from '../public/src/wind.js';
 
 function tiles(alt, pitch, height = 800, lon = -72.85) {
   const camera = new PerspectiveCamera(43, 1.6, 1, 58000000);
@@ -132,4 +132,60 @@ test('replay crosses the last report and midnight without mixing estimates into 
   assert.equal(replayPoints(reports, null), reports);
   assert.equal(replayPoints(reports, drift.slice(1)), reports);
   assert.equal(reports.length, 2);
+});
+
+test('forecast follows changing hourly winds from now through exactly 48 hours', async t => {
+  const hour = 3600, now = 500000 * hour + 1573;
+  const signal = new AbortController().signal;
+  const present = Object.freeze({ lat: 0, lon: 179.9, alt: 12000, t: now, km: 12, projected: true });
+  const queries = [];
+  t.mock.method(Date, 'now', () => now * 1000);
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const q = new URL(url).searchParams;
+    assert.equal(options.cache, 'no-store');
+    assert.equal(q.get('wind_speed_unit'), 'ms');
+    const lons = q.get('longitude').split(',').map(Number);
+    const start = q.has('start_hour') ? Date.parse(q.get('start_hour') + 'Z') / 1000 : now - 1573;
+    const end = q.has('end_hour') ? Date.parse(q.get('end_hour') + 'Z') / 1000 : start + 2 * hour;
+    queries.push({ start, end, lons });
+    const time = Array.from({ length: 1 + (end - start) / hour }, (_, i) => start + i * hour);
+    const hourly = {
+      time,
+      wind_speed_200hPa: time.map(s => s < now + 24 * hour ? 20 : 35),
+      wind_direction_200hPa: time.map(() => 270),
+      geopotential_height_200hPa: time.map(() => 12000),
+    };
+    return Response.json(lons.length === 1 ? { hourly } : lons.map(() => ({ hourly })));
+  });
+  const path = await forecastPath(present, signal);
+  assert.equal(path[0], present);
+  assert.equal(path.at(-1).t, now + 48 * hour);
+  assert.ok(path.slice(1).every((p, i) => p.forecasted && p.projected && !p.reports &&
+    p.t > path[i].t && p.t - path[i].t <= 600 && p.km > path[i].km && p.alt === present.alt));
+  assert.equal(path[1].speed, 72);
+  assert.equal(path.at(-1).speed, 126);
+  assert.ok(path.at(-1).lon > -140 && path.at(-1).lon < -135);
+  assert.ok(queries.at(-1).end >= path.at(-1).t);
+  assert.ok(queries.some(q => q.lons.length > 1 && q.lons.at(-1) < 0));
+  assert.ok(queries.length < 20);
+  const count = queries.length;
+  await forecastPath({ ...present, t: now + 60 }, signal);
+  assert.equal(queries.length, count);
+  await assert.rejects(forecastPath(present, AbortSignal.abort()), { name: 'AbortError' });
+});
+
+test('replay keeps the current estimate and forecast distinct without duplicating their join', () => {
+  const fix = { t: 0, lat: 40, lon: -10, alt: 12000, km: 10, reports: 4 };
+  const now = { t: 120, lat: 40, lon: -9.9, alt: 12000, km: 18, speed: 60, projected: true };
+  const future = { ...now, t: 720, lon: -9.8, km: 26, forecasted: true };
+  const projection = [fix, now], outlook = [now, future];
+  const points = replayPoints([fix], projection, [], outlook);
+  assert.deepEqual(points, [fix, now, future]);
+  assert.equal(sample(points, 120), now);
+  assert.ok(!sample(points, 119).forecasted);
+  assert.ok(sample(points, 121).forecasted);
+  assert.equal(sample(points, 420).km, 22);
+  assert.equal(sample(points, 720), future);
+  assert.deepEqual(replayPoints([fix], null, [], outlook), [fix]);
+  assert.deepEqual(replayPoints([fix], projection, [], [{ ...now, t: 121 }, future]), projection);
 });

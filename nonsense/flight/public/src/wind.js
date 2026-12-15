@@ -1,6 +1,6 @@
 // Open-Meteo gives meteorological directions (where wind comes FROM).
 // Convert to east and north components before averaging across 0° or 360°.
-import { R, DEG, wrap, clamp } from './data.js?v=4';
+import { R, DEG, wrap, clamp, distance } from './data.js?v=5';
 
 const levels = [
   [1000, 110], [975, 320], [950, 500], [925, 800], [900, 1000], [850, 1500],
@@ -10,6 +10,7 @@ const levels = [
 ];
 const hour = 3600;
 export const maxAge = 48 * hour;
+export const forecastHorizon = 48 * hour;
 
 function mix(a, b, f) {
   return { east: a.east + (b.east - a.east) * f, north: a.north + (b.north - a.north) * f };
@@ -109,6 +110,20 @@ export function advance(p, v, seconds) {
   };
 }
 
+// Both legs use the same ten-minute integration and distance accounting.
+function integrate(path, wind, end, seconds, forecasted = false) {
+  let p = path.at(-1);
+  for (let dt = 0; dt < seconds; dt += 600) {
+    const step = Math.min(600, seconds - dt);
+    p = advance(p, mix(wind, end, (dt + step / 2) / seconds), step);
+    const v = mix(wind, end, (dt + step) / seconds);
+    p.speed = Math.hypot(v.east, v.north) * 3.6;
+    if (forecasted) p.forecasted = true;
+    path.push(p);
+  }
+  return p;
+}
+
 // Integrate at the last reported GPS altitude. Estimate the endpoint of each
 // hour, resample the wind there, then correct the track in ten-minute steps.
 export async function project(fix, until, signal, sample = forecast) {
@@ -122,13 +137,60 @@ export async function project(fix, until, signal, sample = forecast) {
     const guess = advance(p, wind, seconds);
     const end = await sample(guess, guess.t, signal);
     signal.throwIfAborted();
-    for (let dt = 0; dt < seconds; dt += 600) {
-      const step = Math.min(600, seconds - dt);
-      p = advance(p, mix(wind, end, (dt + step / 2) / seconds), step);
-      const v = mix(wind, end, (dt + step) / seconds);
-      p.speed = Math.hypot(v.east, v.north) * 3.6;
-      path.push(p);
+    p = integrate(path, wind, end, seconds);
+    wind = end;
+  }
+  return path;
+}
+
+// Sample on UTC hours so a one-minute advance of the live clock can reuse
+// the same weather. Fetch nearby hours together along the expected course.
+const futureProfiles = new Map();
+const isoHour = t => new Date(t * 1000).toISOString().slice(0, 13) + ':00';
+async function futureWind(guess, wind, until, pressures, signal) {
+  const now = Date.now() / 1000;
+  let record = futureProfiles.get(guess.t);
+  // Correct the sampling locations when the wind turns or a new fix moves us.
+  if (!record || now - record.updated >= 1800 || record.level !== pressures[1] ||
+      distance(guess, record.location) > 30000) {
+    const locations = [guess];
+    while (locations.length < 6 && locations.at(-1).t < until)
+      locations.push(advance(locations.at(-1), wind, hour));
+    const rows = await windProfiles('api.open-meteo.com', locations, pressures, {
+      start_hour: isoHour(guess.t), end_hour: isoHour(locations.at(-1).t),
+    }, signal);
+    signal.throwIfAborted();
+    for (const [i, location] of locations.entries()) {
+      futureProfiles.set(location.t, { location, hourly: rows[i], updated: now, level: pressures[1] });
     }
+    for (const t of futureProfiles.keys()) if (t < until - forecastHorizon || t > until) futureProfiles.delete(t);
+    record = futureProfiles.get(guess.t);
+  }
+  try {
+    return windAt(record.hourly, pressures, guess.alt, guess.t);
+  } catch (error) {
+    // Allow the next retry to replace a profile with missing pressure data.
+    futureProfiles.delete(guess.t);
+    throw error;
+  }
+}
+
+// The shared first point still describes the present. Only points strictly
+// after it are forecasted. Interpolate the last partial hour to exactly +48 h.
+export async function forecastPath(present, signal) {
+  signal.throwIfAborted();
+  const path = [present], until = present.t + forecastHorizon;
+  const pressures = pressureLevels(present.alt);
+  let p = present, wind = await forecast(p, p.t, signal);
+  while (p.t < until) {
+    signal.throwIfAborted();
+    const seconds = hour - p.t % hour;
+    const guess = advance(p, wind, seconds);
+    const next = await futureWind(guess, wind, Math.ceil(until / hour) * hour, pressures, signal);
+    signal.throwIfAborted();
+    const step = Math.min(seconds, until - p.t);
+    const end = mix(wind, next, step / seconds);
+    p = integrate(path, wind, end, step, true);
     wind = end;
   }
   return path;
