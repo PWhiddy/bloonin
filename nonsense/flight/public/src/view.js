@@ -1,7 +1,7 @@
 import * as T from '../lib/three.module.js';
 import { Earth, normal, basis } from './earth.js?v=11';
 import { Rig, balloonCenter, fitRigCamera } from './rig.js?v=12';
-import { R, DEG, clamp, GAP_SECONDS } from './data.js?v=7';
+import { R, DEG, clamp, GAP_SECONDS } from './data.js?v=8';
 const vec = (...a) => new T.Vector3(...a);
 const tween = (a, b, t) => a + (b - a) * t;
 const xyz = (p) => normal(p.lat, p.lon).multiplyScalar(R + p.alt);
@@ -523,9 +523,9 @@ export class View {
         disk(node, 2.2, '#cdfefe');
       }
     if (this.estimates.length) {
-      const fixes = [];
+      const anchors = new Map();
       const drift = (points, opacity, color, dotted = false) => {
-        if (points.length < 2) return;
+        if (points.length < 2 || points[0].t === points.at(-1).t) return;
         const line = new Path2D();
         let last = null;
         for (const sample of points) last = trace(line, last, pos(sample));
@@ -539,7 +539,7 @@ export class View {
         x.stroke(line);
         if (dotted) x.setLineDash([]);
       };
-      for (const { points: segment, online, partial, marker } of this.estimates) {
+      for (const { points: segment, online, partial } of this.estimates) {
         const first = segment[0], last = segment.at(-1);
         if (last.forecasted) {
           // The first run starts at the present. Each subsequent run
@@ -567,33 +567,23 @@ export class View {
           drift(before, 1, color);
           drift(after, 0.48, color);
         }
-        if (partial) {
-          // Keep a single two-minute slot visible and selectable at globe scale.
-          const hit = pos(marker);
-          if (hit) {
-            this.contactPixels.push(hit);
-            x.globalAlpha = alpha * (hit.t <= p.t ? 1 : 0.65);
-            disk(hit, 4, '#1a132a');
-            disk(hit, 2.8, partialColor);
-          }
-          continue;
-        }
         for (const anchor of [first, last]) {
-          if (anchor.projected) continue;
-          const fix = pos(anchor);
-          if (!fix) continue;
-          fixes.push(fix);
-          x.globalAlpha = alpha * (anchor.t <= p.t ? 1 : 0.55);
-          disk(fix, 6, '#132430');
-          disk(fix, 4, '#70f4cb');
+          if (anchor.launch || (anchor.projected && !partial) || anchors.has(anchor.t)) continue;
+          const hit = pos(anchor);
+          if (hit) anchors.set(anchor.t, { hit, partial: !!anchor.projected });
         }
       }
-      // A partial slot and a complete fix may project to adjacent pixels.
-      // Keep the fix selectable and its mint center visible in the overview.
-      for (const fix of fixes) {
-        x.globalAlpha = alpha * (fix.t <= p.t ? 1 : 0.55);
-        disk(fix, 2, '#70f4cb');
-        this.contactPixels.push(fix);
+      // Paint each shared endpoint once, after both adjoining strokes.
+      // At globe scale leave room for the neighboring contact.
+      const caps = [...anchors.values()];
+      for (const [i, { hit, partial }] of caps.entries()) {
+        const spacing = other => other ? Math.hypot(hit.x - other.hit.x, hit.y - other.hit.y) : Infinity;
+        const room = Math.min(spacing(caps[i - 1]), spacing(caps[i + 1])) / 2;
+        const radius = clamp(room, 2.5, partial ? 4.5 : 6);
+        x.globalAlpha = alpha * (hit.t <= p.t ? 1 : 0.65);
+        disk(hit, radius, '#132430');
+        disk(hit, radius * 0.7, partial ? partialColor : '#70f4cb');
+        this.contactPixels.push(hit);
       }
       x.globalAlpha = alpha;
     }

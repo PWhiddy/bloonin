@@ -334,7 +334,7 @@ footer { bottom: max(8px, env(safe-area-inset-bottom)); }
   width: calc(100% + var(--thumb));
   cursor: pointer;
   --knob: var(--mint);
-  --track: linear-gradient(to right, transparent var(--pct, 100%), #071a2c77 var(--pct, 100%)), var(--partials, none), var(--sections);
+  --track: linear-gradient(to right, transparent var(--pct, 100%), #071a2c77 var(--pct, 100%)), var(--sections);
 }
 #slider.projected { --knob: var(--amber); }
 #slider.partial { --knob: var(--partial); }
@@ -491,13 +491,15 @@ footer { bottom: max(8px, env(safe-area-inset-bottom)); }
   #legend { gap: 9px; font-size: 10px; }
   #legend span::before { width: 12px; margin-right: 4px; }
 }
+@media (max-width: 425px) {
+  #legend { gap: 3px 6px; max-width: 216px; }
+}
 @media (max-width: 380px) {
   :root { --edge: 10px; --target: 40px; }
   .mission[data-short]::before { content: attr(data-short); padding-right: 16px; }
   .mission[data-short] select { position: absolute; inset: 0; width: 100%; opacity: 0; }
   .controls { gap: 6px; }
   .rate, .ends, #age, #legend { font-size: 10px; }
-  #legend { gap: 3px 6px; max-width: 216px; }
   .views { font-size: 12px; }
   .connection { font-size: 10.5px; }
 }

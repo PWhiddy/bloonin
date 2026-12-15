@@ -1,6 +1,6 @@
 import { MathUtils } from '../lib/three.module.js';
-import { liveFeed, replayPoints, partialSections, sample, geography, clamp, GAP_SECONDS } from './data.js?v=7';
-import { View } from './view.js?v=16';
+import { liveFeed, replayPoints, receptionSections, sample, geography, clamp, GAP_SECONDS } from './data.js?v=8';
+import { View } from './view.js?v=17';
 import { sunAngle, solarEvents, contactCutoff, forecastWindows } from './earth.js?v=11';
 import { icon } from './icons.js?v=8';
 import { maxAge, project, forecastPath } from './wind.js?v=5';
@@ -157,8 +157,10 @@ function timeline(cursor) {
       (count === 1 ? ' observed start or stop.' : ' observed starts and stops.') +
       ' Circles mark predicted changes. Reception can vary.');
   }
-  partials = partialSections(replay, track.partials, projection?.at(-1).t ?? lastFix);
-  estimates = [...past.map(points => ({ points })), ...partials, ...windows];
+  const runs = past.flatMap(path => receptionSections(path, track.partials));
+  const offline = runs.filter(s => !s.partial).map(s => s.points);
+  partials = runs.filter(s => s.partial).map(s => s.points);
+  estimates = [...runs, ...windows];
   el('partial-key').hidden = !partials.length;
   const calibrated = windows[0]?.online != null;
   el('forecast-key').hidden = !outlook;
@@ -194,28 +196,23 @@ function timeline(cursor) {
   }
   el('topline').setAttribute('d', reported.map(path).join(''));
   el('profile').setAttribute('d', reported.map(area).join(''));
-  el('estimate-line').setAttribute('d', past.map(path).join(''));
-  el('estimate-area').setAttribute('d', past.map(area).join(''));
-  el('partial-line').setAttribute('d', partials.map(s => path(s.points)).join(''));
-  el('partial-area').setAttribute('d', partials.map(s => area(s.points)).join(''));
+  el('estimate-line').setAttribute('d', offline.map(path).join(''));
+  el('estimate-area').setAttribute('d', offline.map(area).join(''));
+  el('partial-line').setAttribute('d', partials.map(path).join(''));
+  el('partial-area').setAttribute('d', partials.map(area).join(''));
   el('forecast-line').setAttribute('d', windows.filter(w => w.online !== false).map(w => path(w.points)).join(''));
   el('forecast-off-line').setAttribute('d', windows.filter(w => w.online === false).map(w => path(w.points)).join(''));
   el('forecast-area').setAttribute('d', outlook ? area(outlook) : '');
   const sections = [
     ...reported.map(run => [run, 'var(--mint)']),
-    ...past.map(run => [run, 'var(--amber)']),
+    ...runs.map(run => [run.points, run.partial ? 'var(--partial)' : 'var(--amber)']),
     ...windows.map(w => [w.points, w.online === false ? 'var(--forecast-off)' : 'var(--forecast)']),
   ].sort(([a], [b]) => a[0].t - b[0].t);
-  const stop = (run, color, base) => {
+  const stops = sections.map(([run, color]) => {
     const start = x(run[0]) / 10 + '%', end = x(run.at(-1)) / 10 + '%';
-    return base + ' ' + start + ', ' + color + ' ' + start + ' ' + end + ', ' + base + ' ' + end;
-  };
-  const stops = sections.map(([run, color]) => stop(run, color, '#687078'));
+    return '#687078 ' + start + ', ' + color + ' ' + start + ' ' + end + ', #687078 ' + end;
+  });
   scrub.style.setProperty('--sections', 'linear-gradient(to right,' + stops.join(',') + ')');
-  // Overlay both ordinary fix-to-fix interpolation and wind estimates.
-  const partialStops = partials.map(({ points }) => stop(points, 'var(--partial)', 'transparent'));
-  scrub.style.setProperty('--partials', partialStops.length ?
-    'linear-gradient(to right,' + partialStops.join(',') + ')' : 'none');
   drawSunEvents(span);
   el('hover').hidden = true;
   // Live follows the join between the amber estimate and the gray forecast.
@@ -343,7 +340,7 @@ setInterval(updateWind, 15000);
 // traffic and the wall clock, including while replaying a forecast.
 function readingAt(time) {
   const p = sample(replay, time);
-  if (!p.gap && !p.forecasted && partials.some(s => s.start <= p.t && p.t < s.end))
+  if (p.projected && !p.gap && !p.forecasted && partials.some(run => run[0].t <= p.t && p.t <= run.at(-1).t))
     return { ...p, partial: true };
   return p;
 }
@@ -354,7 +351,7 @@ function routeStatus(p) {
   }
   if (p.gap) return 'Offline';
   if (p.launch) return 'Launch';
-  if (p.partial) return 'Partial transmission';
+  if (p.partial) return 'Partial online';
   return p.projected ? 'Offline' : 'Online';
 }
 function showReadings(p, prefix = '') {
@@ -371,9 +368,9 @@ function showReadings(p, prefix = '') {
   source.classList.toggle('partial', !!p.partial);
   source.classList.toggle('forecasted', !!p.forecasted);
   txt(prefix + 'estimate', routeStatus(p) + (p.provisional ? ' · Interpolated' : ''));
-  txt(prefix + 'alt-label', reconstructed || (p.partial && !projected) ? 'Est. altitude' : projected ? 'Last altitude' : 'Altitude');
-  txt(prefix + 'speed-label', projected || p.partial ? 'Est. speed' : 'Ground speed');
-  txt(prefix + 'distance-label', projected || p.partial ? 'Est. distance' : 'Distance');
+  txt(prefix + 'alt-label', reconstructed ? 'Est. altitude' : projected ? 'Last altitude' : 'Altitude');
+  txt(prefix + 'speed-label', projected ? 'Est. speed' : 'Ground speed');
+  txt(prefix + 'distance-label', projected ? 'Est. distance' : 'Distance');
   txt(prefix + 'coords', coord(lat, 'N', 'S') + '   ' + coord(lon, 'E', 'W'));
   txt(prefix + 'height', feet(alt));
   txt(prefix + 'speed', miles(speed));
@@ -526,7 +523,7 @@ function updateReception() {
 function updateStatus() {
   if (!point) return;
   const age = Date.now() / 1000 - tracks[0].points.at(-1).t;
-  txt('age', point.forecasted ? 'Forecasted' : point.partial ? 'Partial' : routeStatus(point));
+  txt('age', point.forecasted ? 'Forecasted' : routeStatus(point));
   el('age').classList.toggle('partial', !!point.partial);
   el('live').setAttribute('aria-pressed', follow);
   const showFix = follow && point.projected;

@@ -203,39 +203,50 @@ export async function query(config, start, end) {
   return json.data.map((r) => [Number(r.t), r.tx_sign, r.tx_loc, Number(r.n)]);
 }
 
-// A complete fix accounts for the whole four-slot sequence. Only other
-// received slots are partial. Join nearby ones within the same gap, ending
-// at the last received slot rather than extending into radio silence.
-function partialRanges(points, contacts, slot, framesPerFix) {
-  const ranges = [];
+// Short fix-to-fix intervals are already online. For longer gaps, the
+// remaining slots of the preceding complete sequence are not partials.
+function partialTimes(points, contacts, sequenceLength) {
   let i = 0;
-  for (const t of contacts) {
+  return contacts.filter(t => {
     while (points[i + 1]?.t <= t) i++;
-    const fix = points[i];
-    if (!fix.launch && t < fix.t + framesPerFix * slot) continue;
-    const end = Math.min(t + slot, points[i + 1]?.t ?? Infinity);
-    const prev = ranges.at(-1);
-    if (prev && prev.start > fix.t && t - prev.last <= 30 * 60) {
-      prev.last = t;
-      prev.end = end;
-    } else ranges.push({ start: t, last: t, end });
-  }
-  return ranges;
+    const fix = points[i], next = points[i + 1];
+    if (next && next.t - fix.t <= GAP_SECONDS) return false;
+    return fix.launch || t >= fix.t + sequenceLength;
+  });
 }
 
-// Use the existing path for positions, even in a reconstructed gap.
-// Partial messages cannot add a fix, bridge a hidden gap or color a forecast.
-export function partialSections(path, ranges, present) {
-  const sections = [];
-  for (const { start, last, end } of ranges) {
-    if (start >= present) break;
-    const until = Math.min(end, present);
-    const a = sample(path, start), b = sample(path, until);
-    if (a.gap || b.gap || a.t !== start || b.t !== until) continue;
-    const points = [a, ...path.filter(p => p.t > start && p.t < until), b];
-    sections.push({ points, start, end, partial: true, marker: sample(path, Math.min(last, until)) });
+// Split a single reconstructed gap or the current drift at actual contact
+// times. Shared vertices keep the route, picking and timeline in agreement.
+export function receptionSections(path, partials) {
+  const a = path[0], b = path.at(-1);
+  const groups = [];
+  for (const t of partials) {
+    if (t <= a.t) continue;
+    if (t > b.t) break;
+    const prev = groups.at(-1);
+    if (prev && t - prev.end <= GAP_SECONDS) prev.end = t;
+    else groups.push({ start: t, end: t });
   }
-  return sections;
+  if (!groups.length) return [{ points: path }];
+  const runs = [];
+  let cursor = a;
+  function append(to, partial = false) {
+    if (to.t === cursor.t && !partial) return;
+    // A lone message between two silences has coincident ends and draws as a dot.
+    const points = [cursor, ...path.filter(p => p.t > cursor.t && p.t < to.t), to];
+    runs.push({ points, partial });
+    cursor = to;
+  }
+  for (const { start, end } of groups) {
+    // Extend purple to the neighboring full fixes, leaving markers on
+    // the sides facing silence. Neither launch nor "now" is a radio fix.
+    const left = !a.launch && start - a.t <= GAP_SECONDS ? a : sample(path, start);
+    const right = !b.projected && b.t - end <= GAP_SECONDS ? b : sample(path, end);
+    append(left);
+    append(right, true);
+  }
+  append(b);
+  return runs;
 }
 
 export function flightReports(config, frames) {
@@ -250,7 +261,7 @@ export function flightReports(config, frames) {
     const until = i === 0 ? Infinity : points.at(-1).t;
     flight.contacts = [...(contacts.get(flight.variant) || [])]
       .filter(t => t >= points[0].t && t <= until).sort((a, b) => a - b);
-    flight.partials = partialRanges(points, flight.contacts, config.slot, config.families[flight.variant].length);
+    flight.partials = partialTimes(points, flight.contacts, config.slot * config.families[flight.variant].length);
   }
   return { flights, lastHeard };
 }

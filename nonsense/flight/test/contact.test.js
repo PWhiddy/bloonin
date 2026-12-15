@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { epoch, flightReports, partialSections, replayPoints, sample } from '../public/src/data.js';
+import { epoch, flightReports, receptionSections, replayPoints, sample } from '../public/src/data.js';
 import { contactCutoff, forecastWindows, solarEvents, sunAngle } from '../public/src/earth.js';
 import { flightGaps, initialPath } from '../public/src/gaps.js';
 import { View } from '../public/src/view.js';
@@ -31,46 +31,55 @@ const path = Array.from({ length: 49 }, (_, i) => ({
   t: midnight + hour * i, lat: 0, lon: 0, alt: 12000, km: i, projected: true, forecasted: i > 0,
 }));
 
-test('partial contacts follow the existing route through wind gaps and short fix intervals', () => {
+test('partial sections meet both full fixes and end exactly at the edges of radio silence', () => {
   const config = JSON.parse(readFileSync('public/history.json'));
   const { intervals } = JSON.parse(readFileSync('public/winds.json'));
   const { flights: [track] } = flightReports(config, config.frames);
-  const gaps = flightGaps(track.points).map(g => initialPath(g, intervals));
-  const replay = replayPoints(track.points, null, gaps);
-  const sections = partialSections(replay, track.partials, replay.at(-1).t);
-  const last = epoch('2026-12-13 19:16:00');
-  const evening = sections.find(s => s.marker.t === last);
-  assert.equal(evening.start, epoch('2026-12-13 18:24:00'));
-  assert.equal(evening.end, last + config.slot);
-  assert.deepEqual(evening.marker, sample(replay, last));
-  assert.ok(evening.marker.reconstructed);
-  assert.ok(!track.points.some(p => p.t === last));
-  const direct = partialSections(track.points, track.partials, track.points.at(-1).t);
-  assert.ok(!direct.some(s => s.marker.t === last));
-  assert.ok(direct.some(s => s.start === epoch('2026-12-14 13:08:00')));
+  const [launch, overnight] = flightGaps(track.points).map(g => initialPath(g, intervals));
+  const [outgoing, silence, incoming] = receptionSections(overnight, track.partials);
+  const last = epoch('2026-12-13 19:16:00'), first = epoch('2026-12-14 11:46:00');
+  assert.ok(outgoing.partial && !silence.partial && incoming.partial);
+  assert.equal(outgoing.points[0], overnight[0]);
+  assert.equal(outgoing.points.at(-1), silence.points[0]);
+  assert.equal(silence.points.at(-1), incoming.points[0]);
+  assert.equal(incoming.points.at(-1), overnight.at(-1));
+  assert.deepEqual(silence.points[0], sample(overnight, last));
+  assert.deepEqual(silence.points.at(-1), sample(overnight, first));
+  assert.ok(silence.points[0].reconstructed);
+  assert.ok(!track.points.some(p => p.t === last || p.t === first));
+  const [ascent, contact] = receptionSections(launch, track.partials);
+  assert.ok(!ascent.partial && contact.partial);
+  assert.equal(contact.points[0].t, epoch('2026-12-13 15:16:00'));
+  assert.equal(contact.points.at(-1), launch.at(-1));
 });
 
-test('partial ranges respect radio silence, the present and late completion of a fix', () => {
+test('incomplete messages between full fixes up to an hour apart stay online', () => {
   const config = JSON.parse(readFileSync('public/history.json'));
+  const track = flightReports(config, config.frames).flights[0];
+  for (const t of ['2026-12-14 13:08:00', '2026-12-14 13:46:00']) {
+    assert.ok(track.contacts.includes(epoch(t)));
+    assert.ok(!track.partials.includes(epoch(t)));
+  }
   const time = epoch('2026-12-13 15:30:00');
   const full = config.frames.filter(r => r[0] >= time && r[0] < time + 480);
-  const next = full.map(([t, ...rest]) => [t + 600, ...rest]);
+  const late = full.map(([t, ...rest]) => [t + hour, ...rest]);
   const get = rows => flightReports(config, [...full, ...rows]).flights[0];
-  assert.deepEqual(get([]).partials, []);
-  const extra = [time + 3600, 'ZL3XYZ', 'FM69', 2];
-  const partial = get([extra, next[0], next[0], next[2], [time + 1200, 'ZL3XXZ', 'FM69', 1]]);
-  assert.deepEqual(partial.partials, [
-    { start: time + 600, last: time + 840, end: time + 960 },
-    { start: time + 3600, last: time + 3600, end: time + 3720 },
+  const one = [time + 600, 'ZL3XYZ', 'FM69', 2];
+  assert.deepEqual(get([one, one, late[0]]).partials, [time + 600, time + hour]);
+  assert.deepEqual(get([one, ...late]).partials, []);
+  assert.equal(get([one, ...late]).points.at(-1).t, time + hour);
+});
+
+test('partial contacts cap current drift without extending to now or crossing a long silence', () => {
+  const t = midnight;
+  const drift = path.slice(0, 6).map((p, i) => ({ ...p, projected: i > 0, forecasted: false }));
+  const times = [t + 600, t + 3600, t + 10800, t + 6 * hour];
+  const runs = receptionSections(drift, times);
+  assert.deepEqual(runs.map(s => [s.partial, s.points[0].t - t, s.points.at(-1).t - t]), [
+    [true, 0, 3600], [false, 3600, 10800], [true, 10800, 10800], [false, 10800, 18000],
   ]);
-  const fix = partial.points.at(-1);
-  const drift = [fix, { ...fix, t: time + 900, projected: true },
-    { ...fix, t: time + 1500, projected: true, forecasted: true }];
-  const runs = partialSections(drift, partial.partials, time + 900);
-  assert.equal(runs.length, 1);
-  assert.equal(runs[0].points.at(-1).t, time + 900);
-  assert.deepEqual(get(next).partials, []);
-  assert.equal(get(next).points.at(-1).t, time + 600);
+  assert.equal(runs.at(-1).points.at(-1), drift.at(-1));
+  assert.deepEqual(receptionSections(drift, []), [{ points: drift }]);
 });
 
 test('an active transmission window does not contribute a premature shutdown', () => {
