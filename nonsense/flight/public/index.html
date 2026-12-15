@@ -9,10 +9,23 @@
     />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Bloonin · Flight tracker</title>
+    <meta name="description" content="Track a solar-powered balloon in 3D and replay its flight using WSPR radio reports and wind estimates." />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://pwhiddy.github.io/bloonin/" />
+    <meta property="og:title" content="Bloonin · Flight tracker" />
+    <meta property="og:description" content="Track a solar-powered balloon in 3D and replay its flight using WSPR radio reports and wind estimates." />
+    <meta property="og:image" content="https://pwhiddy.github.io/bloonin/preview.jpg" />
+    <meta property="og:image:type" content="image/jpeg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Bloonin’s solar-powered probe suspended above the clouds in the 3D flight tracker." />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:image" content="https://pwhiddy.github.io/bloonin/preview.jpg" />
+    <meta name="twitter:image:alt" content="Bloonin’s solar-powered probe suspended above the clouds in the 3D flight tracker." />
     <meta name="theme-color" content="#091927" />
     <link rel="icon" href="./mark.svg" />
     <link rel="preload" href="./flight.glb.gz" as="fetch" crossorigin />
-    <link rel="stylesheet" href="./style.css?v=3" />
+    <link rel="stylesheet" href="./style.css?v=7" />
   </head>
   <body>
     <main id="stage" aria-label="Bloonin balloon tracker">
@@ -63,6 +76,18 @@
           </div>
         </div>
       </section>
+      <div id="path-dot" hidden aria-hidden="true"></div>
+      <div id="path-hover" hidden role="tooltip">
+        <time class="mono" id="path-time"></time>
+        <div class="location" id="path-place">Locating…</div>
+        <div class="mono coords" id="path-coords"></div>
+        <div id="path-estimate"></div>
+        <div class="metrics">
+          <div><span class="label" id="path-alt-label"></span><strong id="path-height"></strong><small>ft</small></div>
+          <div><span class="label" id="path-speed-label"></span><strong id="path-speed"></strong><small>mph</small></div>
+          <div><span class="label" id="path-distance-label"></span><strong id="path-distance"></strong><small>mi</small></div>
+        </div>
+      </div>
       <div class="camera" aria-label="Camera">
         <button id="north" title="Face north" aria-label="Face north">
           <span>N</span
@@ -159,6 +184,8 @@
                 <path id="forecast-area" />
                 <path id="forecast-line" />
               </svg>
+              <div id="sun-events" role="group" aria-label="Sunrise and sunset along the route"></div>
+              <div id="path-tick" hidden aria-hidden="true"></div>
               <button id="fix-mark" aria-label="Jump to the last reported fix"></button>
               <input type="range" step="1" value="100" id="slider" aria-label="Flight time" />
               <output id="hover" hidden></output>
@@ -180,6 +207,6 @@
         </div>
       </footer>
     </main>
-    <script type="module" src="./src/main.js?v=6"></script>
+    <script type="module" src="./src/main.js?v=7"></script>
   </body>
 </html>

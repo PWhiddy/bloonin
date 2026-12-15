@@ -1,6 +1,7 @@
 import { liveFeed, replayPoints, sample, geography, clamp, GAP_SECONDS } from './data.js?v=2';
-import { View } from './view.js?v=6';
-import { icon } from './icons.js';
+import { View, closestPathPoint } from './view.js?v=7';
+import { solarEvents } from './earth.js?v=7';
+import { icon } from './icons.js?v=7';
 import { maxAge, project } from './wind.js?v=2';
 import { flightGaps, initialPath, reconstruct } from './gaps.js?v=2';
 
@@ -17,8 +18,7 @@ let view,
   playing = false,
   follow = true,
   connected = false,
-  checked = null,
-  lastPlace = '';
+  checked = null;
 let first, lastFix, end, replay;
 let projection = null, weatherRequest, weatherKey, nextWeather = 0;
 let gaps = [], estimates = [], gapRequest, gapKey, retryGaps = 0;
@@ -169,6 +169,7 @@ function timeline(cursor) {
     return '#687078 ' + start + ', ' + color + ' ' + start + ' ' + end + ', #687078 ' + end;
   });
   scrub.style.setProperty('--sections', 'linear-gradient(to right,' + stops.join(',') + ')');
+  drawSunEvents(span);
   el('hover').hidden = true;
   seek(cursor ?? end);
 }
@@ -227,35 +228,78 @@ document.addEventListener('visibilitychange', () => {
 setInterval(updateGaps, 60000);
 setInterval(updateWind, 15000);
 
+function showReadings(p, prefix = '') {
+  const { lat, lon, alt, speed, km, projected, reconstructed } = p;
+  const place = el(prefix + 'place');
+  const key = lat.toFixed(3) + ',' + lon.toFixed(3);
+  if (lookup && key !== place.dataset.key) {
+    txt(prefix + 'place', lookup(lat, lon));
+    place.dataset.key = key;
+  }
+  el(prefix + 'estimate').hidden = !projected;
+  txt(prefix + 'estimate', p.provisional ? 'Interpolated · no wind data' : reconstructed ? 'Historical winds' : 'Wind estimate');
+  txt(prefix + 'alt-label', reconstructed ? 'Est. altitude' : projected ? 'Last altitude' : 'Altitude');
+  txt(prefix + 'speed-label', projected ? 'Est. speed' : 'Ground speed');
+  txt(prefix + 'distance-label', projected ? 'Est. distance' : 'Distance');
+  txt(prefix + 'coords', coord(lat, 'N', 'S') + '   ' + coord(lon, 'E', 'W'));
+  txt(prefix + 'height', feet(alt));
+  txt(prefix + 'speed', miles(speed));
+  txt(prefix + 'distance', miles(km));
+}
+
 function seek(when) {
   t = clamp(when, first, end);
   point = sample(replay, t);
+  showReadings(point);
   const estimated = !!point.projected;
-  el('estimate').hidden = !estimated;
-  txt('estimate', point.provisional ? 'Interpolated · no wind data' : point.reconstructed ? 'Historical winds' : 'Wind estimate');
-  txt('alt-label', point.reconstructed ? 'Est. altitude' : estimated ? 'Last altitude' : 'Altitude');
-  txt('speed-label', estimated ? 'Est. speed' : 'Ground speed');
-  txt('distance-label', estimated ? 'Est. distance' : 'Distance');
   el('slider').value = t;
   el('slider').classList.toggle('projected', estimated);
   el('slider').style.setProperty('--pct', (end === first ? 1 : (t - first) / (end - first)) * 100 + '%');
-  const { lat, lon, alt, speed, km } = point;
-  const key = lat.toFixed(3) + ',' + lon.toFixed(3);
-  if (lookup && key !== lastPlace) {
-    txt('place', lookup(lat, lon));
-    lastPlace = key;
-  }
-  txt('coords', coord(lat, 'N', 'S') + '   ' + coord(lon, 'E', 'W'));
-  txt('height', feet(alt));
-  txt('speed', miles(speed));
-  txt('distance', miles(km));
   txt('clock', utc(point.t) + ' UTC');
   txt('stamp', day(point.t, true));
-  el('slider').setAttribute('aria-valuetext', day(t, true) + ' ' + utc(t) + ' UTC, ' + feet(alt) + ' ft' +
+  el('slider').setAttribute('aria-valuetext', day(t, true) + ' ' + utc(t) + ' UTC, ' + feet(point.alt) + ' ft' +
     (point.provisional ? ', interpolated' : estimated ? ', wind estimate' : ''));
   updateStatus();
   requestFrame();
 }
+
+// Hover is independent of playback. Updating the tooltip on a stationary
+// globe doesn't require redrawing the scene or the route canvas.
+let pointer = null;
+function clearPathHover() {
+  pointer = null;
+  el('path-hover').hidden = el('path-dot').hidden = el('path-tick').hidden = true;
+  el('space').classList.remove('inspecting');
+}
+function updatePathHover() {
+  if (!pointer || !view || !replay) return;
+  const hit = closestPathPoint(view.routeSegments, pointer.x, pointer.y);
+  const tip = el('path-hover'), dot = el('path-dot'), tick = el('path-tick');
+  if (!hit && tip.hidden) return;
+  tip.hidden = dot.hidden = tick.hidden = !hit;
+  el('space').classList.toggle('inspecting', !!hit);
+  if (!hit) return;
+  const p = sample(replay, hit.t);
+  showReadings(p, 'path-');
+  const time = Math.round(p.t);
+  txt('path-time', day(time, true) + ' · ' + utc(time) + ' UTC');
+  tip.classList.toggle('projected', !!p.projected);
+  dot.style.left = hit.x + 'px';
+  dot.style.top = hit.y + 'px';
+  tick.style.left = 100 * (hit.t - first) / Math.max(1, end - first) + '%';
+  const width = tip.offsetWidth, height = tip.offsetHeight;
+  const left = hit.x + width + 24 < view.w ? hit.x + 16 : hit.x - width - 16;
+  tip.style.left = clamp(left, 8, view.w - width - 8) + 'px';
+  tip.style.top = clamp(hit.y - height / 2, 8, view.h - height - 8) + 'px';
+}
+el('space').addEventListener('pointermove', e => {
+  if (e.pointerType === 'touch' || e.buttons) return clearPathHover();
+  pointer = { x: e.offsetX, y: e.offsetY };
+  updatePathHover();
+});
+for (const event of ['pointerdown', 'pointerleave', 'pointercancel'])
+  el('space').addEventListener(event, clearPathHover, { passive: true });
+window.addEventListener('blur', clearPathHover);
 function updateStatus() {
   if (!point) return;
   const heard = tracks[0].points.at(-1).t;
@@ -322,30 +366,50 @@ el('mission').onchange = (e) => {
   follow = e.target.value === tracks[0].id;
   select(tracks.find((x) => x.id === e.target.value));
 };
-el('slider').oninput = (e) => {
+function scrubTo(time) {
   follow = false;
   setPlay(false);
-  seek(Number(e.target.value));
-};
+  seek(time);
+}
+el('slider').oninput = e => scrubTo(Number(e.target.value));
+function showTimeHint(f, label, estimated) {
+  const width = el('slider').parentElement.clientWidth;
+  const hint = el('hover');
+  txt('hover', label);
+  hint.classList.toggle('projected', !!estimated);
+  hint.hidden = false;
+  const margin = Math.min(width, hint.offsetWidth) / 2;
+  hint.style.left = clamp(f * width, margin, width - margin) + 'px';
+}
+function drawSunEvents(span) {
+  const markers = solarEvents(replay).map(({ t: time, type }) => {
+    const marker = document.createElement('button');
+    const f = (time - first) / span;
+    const label = (type === 'sunrise' ? 'Sunrise' : 'Sunset') + ' · ' +
+      day(time) + ' · ' + utc(time).slice(0, 5) + ' UTC';
+    marker.className = type;
+    marker.innerHTML = icon(type);
+    marker.style.left = f * 100 + '%';
+    marker.setAttribute('aria-label', label);
+    marker.onpointerenter = marker.onfocus = () => showTimeHint(f, label, false);
+    marker.onpointerleave = marker.onblur = () => (el('hover').hidden = true);
+    marker.onclick = () => scrubTo(time);
+    return marker;
+  });
+  el('sun-events').replaceChildren(...markers);
+}
 el('slider').onpointermove = (e) => {
   if (!track) return;
   const rect = el('slider').parentElement.getBoundingClientRect();
   const f = clamp((e.clientX - rect.left) / rect.width, 0, 1),
     s = first + f * (end - first);
   const hovered = sample(replay, s);
-  txt('hover', (day(first) === day(end) ? '' : day(s) + ' · ') + utc(s).slice(0, 5) +
-    ' · ' + feet(hovered.alt) + ' ft' + (hovered.provisional ? ' · Interpolated' : hovered.projected ? ' · Est.' : ''));
-  el('hover').classList.toggle('projected', !!hovered.projected);
-  el('hover').hidden = false;
-  const margin = Math.min(rect.width / 2, el('hover').offsetWidth / 2);
-  el('hover').style.left = clamp(f * rect.width, margin, rect.width - margin) + 'px';
+  showTimeHint(f, (day(first) === day(end) ? '' : day(s) + ' · ') + utc(s).slice(0, 5) +
+    ' · ' + feet(hovered.alt) + ' ft' + (hovered.provisional ? ' · Interpolated' : hovered.projected ? ' · Est.' : ''),
+    hovered.projected);
 };
 el('slider').onpointerleave = () => (el('hover').hidden = true);
-el('fix-mark').onclick = () => {
-  follow = false;
-  setPlay(false);
-  seek(lastFix);
-};
+el('fix-mark').onclick = () => scrubTo(lastFix);
 el('live').onclick = () => {
   if (tracks.length) {
     setPlay(false);
@@ -443,7 +507,10 @@ function render(now) {
     seek(atGap ? next.t : t + dt * parseInt(el('rate').value));
     if (t >= end) setPlay(false);
   }
+  const oldSegments = view.routeSegments;
   const cam = view.frame(point, track, dt, estimates, playing);
+  if (pointer && oldSegments !== view.routeSegments && (oldSegments.length || view.routeSegments.length))
+    updatePathHover();
   const hideLegend = !estimates.length || cam?.range < 100;
   if (el('legend').hidden !== hideLegend) el('legend').hidden = hideLegend;
   if (!el('preferences').hidden && view) txt('tile-status', view.earth.terrain.status);
@@ -472,10 +539,12 @@ geography()
   .then((fn) => {
     lookup = fn;
     if (point) seek(t);
+    updatePathHover();
   })
   .catch((e) => {
     console.warn(e);
     txt('place', 'Location unavailable');
+    txt('path-place', 'Location unavailable');
   });
 const archive = await savedWinds;
 liveFeed(receive, (ok, when) => {

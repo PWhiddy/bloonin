@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { GAP_SECONDS, replayPoints, sample, tracks } from '../public/src/data.js';
+import { solarEvents } from '../public/src/earth.js';
 import { flightGaps, historicalWinds, initialPath, reconstruct } from '../public/src/gaps.js';
 import { advance } from '../public/src/wind.js';
 
@@ -24,6 +25,11 @@ test('saved Atlantic winds reproduce the live archive path only for the matching
   const path = initialPath(gap, intervals);
   const replay = replayPoints(flight.points, null, [path]);
   assert.equal(replay.length, 109);
+  assert.deepEqual(solarEvents(flight.points), []);
+  assert.deepEqual(solarEvents(replay), [
+    { type: 'sunset', t: 1797196484 },
+    { type: 'sunrise', t: 1797241969 },
+  ]);
   const middle = sample(replay, (gap.a.t + gap.b.t) / 2);
   assert.ok(Math.abs(middle.lat - 35.19591) < 0.00001);
   assert.ok(Math.abs(middle.lon + 57.017745) < 0.00001);

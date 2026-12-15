@@ -1,5 +1,5 @@
 import * as THREE from '../lib/three.module.js';
-import { R, DEG, clamp } from './data.js';
+import { R, DEG, clamp, GAP_SECONDS, sample } from './data.js';
 import { Terrain } from './terrain.js?v=4';
 const { Vector3, Matrix4 } = THREE;
 export const normal = (lat, lon) =>
@@ -24,6 +24,47 @@ export function ephemeris(seconds) {
   const dec = Math.asin(Math.sin(epsilon) * Math.sin(l));
   const gmst = ((280.46061837 + 360.98564736629 * d) % 360) * DEG;
   return { sun: normal(dec / DEG, (ra - gmst) / DEG), gmst };
+}
+
+// Sun centre crossing the geometric horizon of a moving observer. Use the
+// same solar direction and Earth radius as the sky, including the dip of
+// the horizon at altitude. Leave unobserved breaks in the track alone.
+export function solarEvents(points) {
+  const daylight = p => {
+    const ratio = R / (R + Math.max(0, p.alt));
+    return normal(p.lat, p.lon).dot(ephemeris(p.t).sun) >= -Math.sqrt(1 - ratio * ratio);
+  };
+  const events = [];
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1], b = points[i];
+    if (b.t - a.t >= GAP_SECONDS) continue;
+    const pair = [a, b];
+    let left = a.t, lit = daylight(a);
+    while (left < b.t) {
+      const right = Math.min(b.t, left + 300);
+      const next = daylight(sample(pair, right));
+      if (lit !== next) {
+        let lo = left, hi = right;
+        while (hi - lo > 0.5) {
+          const mid = (lo + hi) / 2;
+          if (daylight(sample(pair, mid)) === lit) lo = mid;
+          else hi = mid;
+        }
+        events.push({ t: Math.round((lo + hi) / 2), type: next ? 'sunrise' : 'sunset' });
+      }
+      left = right;
+      lit = next;
+    }
+  }
+  return events;
+}
+
+export function fitEarthCamera(camera, height) {
+  // At orbital distances a near plane at ground level can quantize the
+  // whole globe to the same depth as the sky. Allow for 9 km of relief.
+  camera.near = Math.max(0.1, height * 0.0008, (height - 9000) * 0.5);
+  camera.far = 58000000;
+  camera.updateProjectionMatrix();
 }
 
 const atmosphere = `
@@ -86,6 +127,12 @@ vec3 scatter(vec3 rd,float endDist,vec3 ground){
 }
 vec3 surface(vec3 p,vec3 rd,vec3 base,float ocean,float relief) {
   vec3 n=normalize(p);vec2 uv=mapUV(n);
+  // Web Mercator stops at 85.05°. Blend the imagery into the same
+  // polar surface as the globe so its cutoff doesn't draw a circle.
+  float cap=smoothstep(sin(radians(84.)),sin(radians(85.)),abs(n.y));
+  base=mix(base,vec3(.86,.89,.92),cap);
+  ocean=mix(ocean,step(0.,n.y),cap);
+  relief=mix(relief,1.,cap);
   float mu=dot(n,sun);
   float localDay=smoothstep(-.15,.25,mu);
   float glow=pow(max(0.,dot(reflect(rd,n),sun)),80.);
@@ -306,7 +353,9 @@ export class Earth {
     const origin = normal(p.lat, p.lon).multiplyScalar(R + p.alt);
     const eye = camera.position.clone().applyMatrix4(matrix).add(origin);
     u.eye.value.copy(eye).multiplyScalar(0.001);
-    u.cameraHeight.value = Math.max(0.001, (eye.length() - R) * 0.001);
+    const altitude = eye.length() - R;
+    fitEarthCamera(camera, altitude);
+    u.cameraHeight.value = Math.max(0.001, altitude * 0.001);
     const half = Math.tan((camera.fov * DEG) / 2);
     u.field.value.set(camera.aspect * half, half);
     u.offset.value.set(camera.projectionMatrix.elements[8], camera.projectionMatrix.elements[9]);
@@ -321,7 +370,7 @@ export class Earth {
     const axes = matrix.clone().multiply(new Matrix4().extractRotation(camera.matrixWorld));
     const old = this.previous;
     // Keep sub-hundredth-pixel rig sway from invalidating a distant horizon.
-    const tolerance = Math.max(1, eye.length() - R) * 2 * half * .01 / height;
+    const tolerance = Math.max(1, altitude) * 2 * half * .01 / height;
     const moved = !old || width !== old.width || height !== old.height ||
       !origin.equals(old.origin) || eye.distanceTo(old.eye) > tolerance ||
       axes.elements.some((x, i) => Math.abs(x - old.axes.elements[i]) > 1e-7);

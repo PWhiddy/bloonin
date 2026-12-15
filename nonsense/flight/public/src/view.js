@@ -1,5 +1,5 @@
 import * as T from '../lib/three.module.js';
-import { Earth, normal, basis } from './earth.js?v=4';
+import { Earth, normal, basis } from './earth.js?v=7';
 import { Rig, balloonCenter, fitRigCamera } from './rig.js?v=6';
 import { R, DEG, clamp, GAP_SECONDS } from './data.js?v=2';
 const vec = (...a) => new T.Vector3(...a);
@@ -13,11 +13,49 @@ const pose = {
   route: [0.17, 1.12],
   globe: [0, 1.56],
 };
+
+// Ease both ends of preset changes. Zoom is logarithmic, but the offset
+// to the route centre is in metres and must shrink with the camera range.
+export function presetPose(from, to, fraction) {
+  if (fraction <= 0) return { ...from };
+  if (fraction >= 1) return { ...to };
+  const u = T.MathUtils.smootherstep(fraction, 0, 1);
+  const range = Math.exp(tween(Math.log(from.range), Math.log(to.range), u));
+  const offset = Math.abs(to.range - from.range) > 1e-6
+    ? (range - from.range) / (to.range - from.range) : u;
+  return {
+    yaw: tween(from.yaw, to.yaw, u),
+    pitch: tween(from.pitch, to.pitch, u),
+    focus: tween(from.focus, to.focus, u),
+    center: tween(from.center, to.center, offset),
+    range,
+  };
+}
+
+// Pick the closest point on the visible strokes in CSS pixels. Correct
+// the time fraction for perspective when one end is nearer the camera.
+export function closestPathPoint(segments, x, y, radius = 9) {
+  let best = radius * radius, hit = null;
+  for (const [a, b] of segments) {
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const length2 = dx * dx + dy * dy;
+    const u = length2 ? clamp(((x - a.x) * dx + (y - a.y) * dy) / length2, 0, 1) : 0;
+    const px = a.x + u * dx, py = a.y + u * dy;
+    const distance2 = (px - x) ** 2 + (py - y) ** 2;
+    if (distance2 > best) continue;
+    best = distance2;
+    const f = u * a.depth / ((1 - u) * b.depth + u * a.depth);
+    hit = { x: px, y: py, t: tween(a.t, b.t, f) };
+  }
+  return hit;
+}
+
 export class View {
   constructor(canvas, overlay, ready, invalidate) {
     this.invalidate = invalidate;
     this.canvas = canvas;
     this.ctx = overlay.getContext('2d');
+    this.routeSegments = [];
     this.pulse = document.getElementById('pulse');
     const renderer = (this.renderer = new T.WebGLRenderer({
       canvas,
@@ -87,11 +125,13 @@ export class View {
     });
   }
   orbit(x, y) {
+    this.transition = null;
     this.goal.yaw += x;
     this.goal.pitch = clamp(this.goal.pitch + y, -1.55, 1.56);
     this.invalidate();
   }
   zoom(f) {
+    this.transition = null;
     this.goal.range = clamp(this.goal.range * f, this.mode === 'balloon' ? 0.46 : 0.097, 35000000);
     if (this.mode === 'rig' && this.goal.range < 8) {
       this.goal.focus = 0;
@@ -149,9 +189,13 @@ export class View {
       focus: name === 'balloon' ? balloonCenter : name === 'rig' ? 0.45 : 0,
       center: name === 'route' ? 1 : 0,
     };
+    this.transition = null;
     if (instant) this.cam = { ...this.goal };
-    if (this.cam)
+    else {
       this.cam.yaw = yaw + Math.atan2(Math.sin(this.cam.yaw - yaw), Math.cos(this.cam.yaw - yaw));
+      const octaves = Math.abs(Math.log2(range / this.cam.range));
+      this.transition = { from: { ...this.cam }, elapsed: 0, duration: Math.min(1.65, 0.72 + octaves * 0.04) };
+    }
     this.onView?.(name);
     this.invalidate();
   }
@@ -171,15 +215,26 @@ export class View {
       this.fitRange = Math.min(27800000, this.fitRange);
       if (this.mode === 'route' && this.fitRange !== oldRange) this.goal.range = this.fitRange;
     }
-    const r = 1 - Math.exp(-dt * 8);
-    for (const k of ['yaw', 'pitch', 'focus', 'center']) c[k] = tween(c[k], g[k], r);
-    c.range = Math.exp(tween(Math.log(c.range), Math.log(g.range), r));
+    if (this.transition) {
+      const change = this.transition;
+      change.elapsed += dt;
+      Object.assign(c, presetPose(change.from, g, change.elapsed / change.duration));
+      if (change.elapsed >= change.duration) this.transition = null;
+    } else {
+      // Direct mouse, wheel and touch input retain their responsive damping.
+      const r = 1 - Math.exp(-dt * 8);
+      for (const k of ['yaw', 'pitch', 'focus', 'center']) c[k] = tween(c[k], g[k], r);
+      c.range = Math.exp(tween(Math.log(c.range), Math.log(g.range), r));
+    }
     // Finish the exponential approach at subpixel precision, so a settled
     // camera can stop requesting frames entirely.
     this.moving = Math.abs(c.range - g.range) > 1e-7 * g.range ||
       Math.abs(c.yaw - g.yaw) > 1e-7 || Math.abs(c.pitch - g.pitch) > 1e-7 ||
       Math.abs(c.focus - g.focus) > 1e-7 || Math.abs(c.center - g.center) > 1e-9;
-    if (!this.moving) Object.assign(c, g);
+    if (!this.moving) {
+      this.transition = null;
+      Object.assign(c, g);
+    }
     let pitch = c.pitch;
     if (this.motion) this.time += dt;
     const clock =
@@ -191,25 +246,23 @@ export class View {
             ? Math.floor(p.t / 86400) * 86400 + (12 - p.lon / 15) * 3600
             : p.t;
     const base = this.rig.pivot.localToWorld(vec(0, c.focus, 0));
-    if (c.center > 0.000001) {
+    if (c.center > 0) {
       const mat = basis(p.lat, p.lon).transpose();
       base.lerp(this.center.clone().sub(xyz(p)).applyMatrix4(mat), c.center);
     }
     // Interpolate in distance-normalized space so a long flight overview
     // never strands the close camera hundreds of kilometres off-target.
     if (c.center < 1 && base.length() > c.range * 0.67 + 6) base.setLength(c.range * 0.67 + 6);
-    // When the camera orbits the centre of the route, compensate for the
-    // chord under the surface before applying the vertical orbit limit.
+    // Keep nearby orbits above the local ground plane. Ease out this
+    // restriction when the entire orbit clears the opposite hemisphere.
     const floor = Math.asin(clamp((1 - p.alt - base.y) / c.range, -1, 1));
-    pitch = Math.max(floor, pitch);
+    const clear = T.MathUtils.smoothstep(c.range - p.alt, 2 * R, 3 * R);
+    pitch = Math.max(tween(floor, -Math.PI / 2, clear), pitch);
     camera.position
       .set(Math.sin(c.yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(c.yaw) * Math.cos(pitch))
       .multiplyScalar(c.range)
       .add(base);
     camera.lookAt(base);
-    camera.near = Math.max(0.1, (p.alt + camera.position.y) * 0.0008);
-    camera.far = 58000000;
-    camera.updateProjectionMatrix();
     const near = c.range < 150;
     const { inv, origin, direction, skip } = this.earth.draw(
       this.renderer,
@@ -239,14 +292,16 @@ export class View {
   }
   hud(p, inv, origin) {
     const { ctx: x, w, h, camera, cam } = this;
+    this.routeSegments = [];
     x.clearRect(0, 0, w, h);
     if (cam.range < 22) this.pulse.hidden = true;
     if (cam.range < 3) return;
-    const toPixel = (v) => {
+    const toPixel = (v, t) => {
       v.applyMatrix4(camera.matrixWorldInverse);
       if (v.z >= -0.0001) return null;
+      const depth = -v.z;
       v.applyMatrix4(camera.projectionMatrix);
-      return [w * (0.5 + 0.5 * v.x), h * (0.5 - 0.5 * v.y)];
+      return { x: w * (0.5 + 0.5 * v.x), y: h * (0.5 - 0.5 * v.y), depth, t };
     };
     const onRig = (x, y, z) => toPixel(this.rig.pivot.localToWorld(vec(x, y, z)));
     if (cam.range > 3 && cam.range < 105) {
@@ -257,7 +312,7 @@ export class View {
       for (let j = -36; j <= 36; j++) {
         const f = j / 36,
           v = onRig(0.025 * Math.sin(f * 11 + this.time * 0.6) * Math.sin(Math.PI * f), 4.528 * f, 0);
-        if (v) x.lineTo(...v);
+        if (v) x.lineTo(v.x, v.y);
       }
       x.stroke();
       x.globalAlpha = 1;
@@ -270,7 +325,17 @@ export class View {
       const d = v.clone().sub(camera.position);
       const nearest = ec.clone().addScaledVector(d, clamp(-ec.dot(d) / d.lengthSq(), 0, 1));
       if (nearest.length() < R - 1) return null;
-      return toPixel(v);
+      return toPixel(v, point.t);
+    };
+    // Use exactly the geometry drawn on the HUD. A hidden endpoint,
+    // signal gap or new stroke breaks both drawing and hit testing.
+    const trace = (path, a, b) => {
+      if (!b) return null;
+      if (a && b.t - a.t < GAP_SECONDS) {
+        path.lineTo(b.x, b.y);
+        this.routeSegments.push([a, b]);
+      } else path.moveTo(b.x, b.y);
+      return b;
     };
     const travel = this.path.filter((a) => a.t <= p.t);
     // Project a faint vertical below each fix to show its true altitude when
@@ -282,18 +347,10 @@ export class View {
       x.strokeStyle = '#70f4cb';
       x.beginPath();
       let last = null;
-      if (p.interpolated && !p.projected && pos(p)) {
-        x.moveTo(...pos(p));
-        last = p;
-      }
+      if (p.interpolated && !p.projected) last = trace(x, null, pos(p));
       for (const a of this.path) {
         if (a.t < p.t) continue;
-        const b = pos(a);
-        if (b) {
-          if (last && a.t - last.t < GAP_SECONDS) x.lineTo(...b);
-          else x.moveTo(...b);
-        }
-        last = b ? a : null;
+        last = trace(x, last, pos(a));
       }
       x.stroke();
       x.lineWidth = 1.2;
@@ -303,8 +360,8 @@ export class View {
         const b = pos(a),
           c = pos({ ...a, alt: 0.6 });
         if (b && c) {
-          x.moveTo(...b);
-          x.lineTo(...c);
+          x.moveTo(b.x, b.y);
+          x.lineTo(c.x, c.y);
         }
       }
       x.stroke();
@@ -315,15 +372,8 @@ export class View {
       nodes = [];
     let prev = null;
     for (const point of travel) {
-      const v = pos(point);
-      if (!v) {
-        prev = null;
-        continue;
-      }
-      if (!prev || point.t - prev.t >= GAP_SECONDS) path.moveTo(...v);
-      else path.lineTo(...v);
-      prev = point;
-      nodes.push(v);
+      prev = trace(path, prev, pos(point));
+      if (prev) nodes.push(prev);
     }
     x.save();
     x.globalAlpha = alpha;
@@ -340,7 +390,7 @@ export class View {
     x.stroke(path);
     const disk = (v, r, c) => {
       x.beginPath();
-      x.arc(...v, r, 0, Math.PI * 2);
+      x.arc(v.x, v.y, r, 0, Math.PI * 2);
       x.fillStyle = c;
       x.fill();
     };
@@ -357,15 +407,8 @@ export class View {
       const drift = (points, opacity) => {
         if (points.length < 2) return;
         const line = new Path2D();
-        let drawing = false;
-        for (const sample of points) {
-          const v = pos(sample);
-          if (v) {
-            if (drawing) line.lineTo(...v);
-            else line.moveTo(...v);
-          }
-          drawing = !!v;
-        }
+        let last = null;
+        for (const sample of points) last = trace(line, last, pos(sample));
         x.globalAlpha = alpha * opacity;
         x.lineWidth = 5;
         x.strokeStyle = '#281708bb';
@@ -403,8 +446,8 @@ export class View {
     this.pulse.hidden = !mark;
     if (mark) {
       this.pulse.classList.toggle('projected', !!p.projected);
-      this.pulse.style.left = mark[0] + 'px';
-      this.pulse.style.top = mark[1] + 'px';
+      this.pulse.style.left = mark.x + 'px';
+      this.pulse.style.top = mark.y + 'px';
       disk(mark, 9, '#132430');
       disk(mark, 7, '#ebffff');
       disk(mark, 5, p.projected ? '#ffae4a' : '#16d9ad');

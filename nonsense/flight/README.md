@@ -2,6 +2,10 @@
 
 This local WebGL 2 viewer follows the V1 balloon. Drag to orbit, scroll or pinch to zoom, or use the named camera views. **Route** fits the entire track. Mint connects reported positions. The line continues in amber through estimated intervals and after the last fix. The viewer shows altitude in feet, ground speed in mph and distance in miles.
 
+Hover over any visible section of the route to see its UTC time, location, coordinates, altitude, speed and distance. A thin white line marks that time on the timeline. Playback continues independently.
+
+Small rising and setting suns on the timeline mark daylight changes along the flight, including the estimated sections. Hover or focus for UTC times and click to jump there. These estimates use the Sun’s centre crossing the geometric horizon at the balloon’s altitude. They ignore atmospheric refraction and local terrain. Gaps without a route have no markers.
+
 ## Run locally
 
 Run this from the repository root with Python 3. Use `python3` if that is the command on your system.
@@ -55,6 +59,8 @@ With a stationary camera, the GPU reuses the full-resolution Earth image while t
 Rendering uses a spherical Earth and a moving local coordinate frame. The sky uses solar direction, sidereal star rotation and a single-scattering atmospheric approximation. Lighting defaults to the displayed UTC time. Current time, solar noon and night are available in settings. Clouds are illustrative. See [credits](public/credits.html).
 
 ## Optional development tools
+
+The link preview uses a static 1200 × 630 screenshot of the probe in `public/preview.jpg`. If the site moves from `https://pwhiddy.github.io/bloonin/`, update the absolute preview URLs in `public/index.html`.
 
 Edit the modules in `nonsense/flight/public/src/` and refresh the browser. The browser loads Three.js 0.180.0, GLTFLoader and the meshoptimizer 0.24.0 decoder directly from `nonsense/flight/public/lib/`.
 
