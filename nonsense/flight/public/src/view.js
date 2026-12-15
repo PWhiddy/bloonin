@@ -34,7 +34,7 @@ export function presetPose(from, to, fraction) {
 
 // Pick the closest point on the visible strokes in CSS pixels. Correct
 // the time fraction for perspective when one end is nearer the camera.
-export function closestPathPoint(segments, x, y, radius = 9) {
+export function closestPathPoint(segments, x, y, radius = 12) {
   let best = radius * radius, hit = null;
   for (const [a, b] of segments) {
     const dx = b.x - a.x, dy = b.y - a.y;
@@ -94,13 +94,22 @@ export class View {
       },
       { passive: false },
     );
+    // Keep the time under the pointer at press, even during playback.
+    // A drag or second finger cancels the selection and controls the camera.
+    let press = null;
+    const isClick = e => press?.id === e.pointerId &&
+      Math.hypot(e.clientX - press.x, e.clientY - press.y) <= 4;
     canvas.addEventListener('pointerdown', (e) => {
       canvas.setPointerCapture(e.pointerId);
       this.pending.set(e.pointerId, [e.clientX, e.clientY]);
+      const hit = e.button === 0 && this.pending.size === 1 &&
+        closestPathPoint(this.routeSegments, e.offsetX, e.offsetY);
+      press = hit ? { id: e.pointerId, x: e.clientX, y: e.clientY, t: hit.t } : null;
     });
     canvas.addEventListener('pointermove', (e) => {
       const a = this.pending.get(e.pointerId);
-      if (!a) return;
+      if (!a || isClick(e)) return;
+      press = null;
       const b = [e.clientX, e.clientY],
         other = [...this.pending.entries()].find(([id]) => id !== e.pointerId)?.[1];
       if (other) {
@@ -110,7 +119,11 @@ export class View {
       this.pending.set(e.pointerId, b);
     });
     for (const name of ['pointerup', 'lostpointercapture', 'pointercancel'])
-      canvas.addEventListener(name, (e) => this.pending.delete(e.pointerId));
+      canvas.addEventListener(name, (e) => {
+        this.pending.delete(e.pointerId);
+        if (name === 'pointerup' && isClick(e)) this.onPathSelect?.(press.t);
+        if (press?.id === e.pointerId) press = null;
+      });
     canvas.addEventListener('dblclick', () => this.select('probe'));
     canvas.addEventListener('keydown', (e) => {
       const d = { ArrowLeft: [-0.12, 0], ArrowRight: [0.12, 0], ArrowUp: [0, 0.12], ArrowDown: [0, -0.12] }[

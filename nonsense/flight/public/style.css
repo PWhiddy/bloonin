@@ -136,7 +136,7 @@ header { top: max(12px, env(safe-area-inset-top)); gap: 20px; }
   background: #10212a;
   box-shadow: 0 0 0 1px #000a;
 }
-#path-tick { width: 1px; top: 0; bottom: 0; background: #fffc; }
+#path-tick { color: #fffc; }
 
 .camera {
   top: 50%;
@@ -227,23 +227,21 @@ footer { bottom: max(8px, env(safe-area-inset-bottom)); }
 .has-forecast #finish, #hover.projected { color: var(--amber); }
 #sun-events button {
   position: absolute;
-  bottom: 7px;
+  top: 0;
   transform: translateX(-50%);
   width: 20px;
   min-height: 0;
-  height: 18px;
+  height: 100%;
   color: #ffdfa3;
-  opacity: .83;
-  filter: drop-shadow(0 1px 2px #000);
+  opacity: .72;
 }
 #sun-events .sunset { color: #ffaf90; }
-#sun-events svg { width: 16px; height: 16px; }
-#sun-events button::after {
-  content: '';
+#sun-events button::after { content: ''; left: 50%; }
+#sun-events button::after, #path-tick {
   position: absolute;
-  bottom: -6px;
+  top: var(--profile-y);
+  bottom: 0;
   width: 1px;
-  height: 6px;
   background: currentColor;
 }
 #sun-events button:is(:hover, :focus-visible) { opacity: 1; color: #fff; }

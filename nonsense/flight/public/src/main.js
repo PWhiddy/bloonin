@@ -1,7 +1,7 @@
 import { liveFeed, replayPoints, sample, geography, clamp, GAP_SECONDS } from './data.js?v=2';
-import { View, closestPathPoint } from './view.js?v=7';
+import { View, closestPathPoint } from './view.js?v=8';
 import { solarEvents } from './earth.js?v=7';
-import { icon } from './icons.js?v=7';
+import { icon } from './icons.js?v=8';
 import { maxAge, project } from './wind.js?v=2';
 import { flightGaps, initialPath, reconstruct } from './gaps.js?v=2';
 
@@ -19,7 +19,7 @@ let view,
   follow = true,
   connected = false,
   checked = null;
-let first, lastFix, end, replay;
+let first, lastFix, end, replay, peak;
 let projection = null, weatherRequest, weatherKey, nextWeather = 0;
 let gaps = [], estimates = [], gapRequest, gapKey, retryGaps = 0;
 const gapCache = new Map();
@@ -125,6 +125,13 @@ el('fill-gaps').onchange = () => {
   timeline(follow ? null : t);
 };
 
+// The altitude paths and ticks share the chart's 48-unit SVG scale.
+const profileY = p => 47 - 43 * p.alt / peak;
+function positionTick(tick, p) {
+  tick.style.left = 100 * (p.t - first) / Math.max(1, end - first) + '%';
+  tick.style.setProperty('--profile-y', 100 * profileY(p) / 48 + '%');
+}
+
 function timeline(cursor) {
   replay = replayPoints(track.points, projection, gaps);
   estimates = projection ? [...gaps, projection] : gaps;
@@ -145,9 +152,9 @@ function timeline(cursor) {
   txt('start', label(first));
   txt('finish', (projection ? 'Est. ' : '') + label(end));
   el('fix-mark').title = 'Last report · ' + day(lastFix, true) + ' ' + utc(lastFix) + ' UTC';
-  const peak = Math.max(50, ...track.points.map(p => p.alt));
+  peak = Math.max(50, ...track.points.map(p => p.alt));
   const path = points => 'M' + points.map(p =>
-    (1000 * (p.t - first) / span).toFixed(2) + ' ' + (47 - 43 * p.alt / peak).toFixed(2)
+    (1000 * (p.t - first) / span).toFixed(2) + ' ' + profileY(p).toFixed(2)
   ).join('L');
   const x = p => (1000 * (p.t - first) / span).toFixed(2);
   const area = run => path(run) + 'L' + x(run.at(-1)) + ' 48L' + x(run[0]) + ' 48Z';
@@ -286,7 +293,7 @@ function updatePathHover() {
   tip.classList.toggle('projected', !!p.projected);
   dot.style.left = hit.x + 'px';
   dot.style.top = hit.y + 'px';
-  tick.style.left = 100 * (hit.t - first) / Math.max(1, end - first) + '%';
+  positionTick(tick, p);
   const width = tip.offsetWidth, height = tip.offsetHeight;
   const left = hit.x + width + 24 < view.w ? hit.x + 16 : hit.x - width - 16;
   tip.style.left = clamp(left, 8, view.w - width - 8) + 'px';
@@ -388,8 +395,7 @@ function drawSunEvents(span) {
     const label = (type === 'sunrise' ? 'Sunrise' : 'Sunset') + ' · ' +
       day(time) + ' · ' + utc(time).slice(0, 5) + ' UTC';
     marker.className = type;
-    marker.innerHTML = icon(type);
-    marker.style.left = f * 100 + '%';
+    positionTick(marker, sample(replay, time));
     marker.setAttribute('aria-label', label);
     marker.onpointerenter = marker.onfocus = () => showTimeHint(f, label, false);
     marker.onpointerleave = marker.onblur = () => (el('hover').hidden = true);
@@ -526,6 +532,7 @@ try {
   view.motion = el('motion').checked = !matchMedia('(prefers-reduced-motion: reduce)').matches;
   el('idle-rate').disabled = !view.motion;
   view.onView = (name) => presets.forEach((b) => b.setAttribute('aria-pressed', b.dataset.mode === name));
+  view.onPathSelect = time => scrubTo(Math.round(time));
   view.rig.ready.catch((e) => {
     console.error(e);
     message('Unable to load the probe. Reload to retry.');

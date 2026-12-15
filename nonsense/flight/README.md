@@ -2,9 +2,9 @@
 
 This local WebGL 2 viewer follows the V1 balloon. Drag to orbit, scroll or pinch to zoom, or use the named camera views. **Route** fits the entire track. Mint connects reported positions. The line continues in amber through estimated intervals and after the last fix. The viewer shows altitude in feet, ground speed in mph and distance in miles.
 
-Hover over any visible section of the route to see its UTC time, location, coordinates, altitude, speed and distance. A thin white line marks that time on the timeline. Playback continues independently.
+Hover over any visible section of the route to see its UTC time, location, coordinates, altitude, speed and distance. A thin white line marks that time on the timeline. Click or tap the route to pause and jump to that time. Dragging still orbits the camera.
 
-Small rising and setting suns on the timeline mark daylight changes along the flight, including the estimated sections. Hover or focus for UTC times and click to jump there. These estimates use the Sun’s centre crossing the geometric horizon at the balloon’s altitude. They ignore atmospheric refraction and local terrain. Gaps without a route have no markers.
+Thin vertical lines on the timeline mark sunrise and sunset along the flight, including the estimated sections. Hover or focus for UTC times and click to jump there. These estimates use the Sun’s centre crossing the geometric horizon at the balloon’s altitude. They ignore atmospheric refraction and local terrain. Gaps without a route have no markers.
 
 ## Run locally
 
