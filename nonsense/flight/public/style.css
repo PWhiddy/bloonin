@@ -23,17 +23,18 @@ body { margin: 0; overflow: hidden; }
 #access {
   position: fixed;
   inset: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  place-items: center;
   overflow: auto;
-  padding: max(16px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
-    12px max(12px, env(safe-area-inset-left));
+  padding: 12px;
   background: #080808;
   font: 16px/1.4 monospace;
 }
-#access p { margin: 0 0 12px; }
-#access div { display: flex; align-items: center; gap: 8px; }
+#access div { display: flex; align-items: center; gap: 8px; max-width: 100%; min-width: 0; }
 #access input { font: inherit; min-width: 0; }
 #access input[type="submit"] { cursor: pointer; flex: none; }
-#access #access-error { margin-top: 10px; }
+#access-error { position: absolute; top: calc(50% + 24px); margin: 0; }
 [hidden] { display: none !important; }
 #stage, #space, #route, .shade {
   position: absolute;
@@ -110,7 +111,7 @@ header { top: max(12px, env(safe-area-inset-top)); gap: 20px; }
 .brand { font-size: 12px; font-weight: 600; }
 .mission { font-size: 11px; }
 .connection { margin-left: auto; color: var(--muted); font-size: 12px; white-space: nowrap; line-height: 1.3; }
-#reception { margin-left: 5px; color: var(--amber); }
+#reception { margin-right: 5px; color: var(--amber); }
 #reception.online { color: var(--mint); }
 .tool, .tools button, #north { width: 31px; height: 34px; }
 .tool, .tools, #north { filter: drop-shadow(0 1px 2px #000b); }
@@ -151,7 +152,7 @@ header { top: max(12px, env(safe-area-inset-top)); gap: 20px; }
   display: block;
   margin: 9px auto 0;
   width: auto;
-  height: min(35vh, 310px, calc(100vh - 180px));
+  height: min(35vh, 310px, calc(100vh - 220px));
 }
 #path-hover, #path-dot, #path-tick { position: absolute; pointer-events: none; }
 #path-hover {
@@ -463,7 +464,7 @@ footer { bottom: max(8px, env(safe-area-inset-bottom)); }
   .brand, #feed.recent { display: none; }
   #feed.recent + #recent { display: inline; }
   header { gap: 5px; }
-  #reception { margin-left: 2px; }
+  #reception { margin-right: 2px; }
   #legend { gap: 9px; font-size: 10px; }
   #legend span::before { width: 12px; margin-right: 4px; }
 }

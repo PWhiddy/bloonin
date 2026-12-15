@@ -1,10 +1,10 @@
 import { MathUtils } from '../lib/three.module.js';
 import { liveFeed, replayPoints, sample, geography, clamp, GAP_SECONDS } from './data.js?v=6';
-import { View } from './view.js?v=13';
-import { solarEvents, contactCutoff, forecastWindows } from './earth.js?v=11';
+import { View } from './view.js?v=15';
+import { sunAngle, solarEvents, contactCutoff, forecastWindows } from './earth.js?v=11';
 import { icon } from './icons.js?v=8';
-import { maxAge, project, forecastPath } from './wind.js?v=4';
-import { flightGaps, initialPath, reconstruct } from './gaps.js?v=4';
+import { maxAge, project, forecastPath } from './wind.js?v=5';
+import { flightGaps, initialPath, reconstruct } from './gaps.js?v=5';
 
 const el = (id) => document.getElementById(id);
 const txt = (id, value) => {
@@ -213,9 +213,48 @@ function timeline(cursor) {
   seek(cursor ?? projection?.at(-1).t ?? lastFix);
 }
 
+let band = null, worker, job = 0;
+function showSpread(result) {
+  band = result || null;
+  txt('spread', band ? 'The outlines show how winds vary across ' + band.members +
+    ' ECMWF forecasts. At each time step the viewer fits an ellipse around 90% of the simulated positions. The balloon may fly outside these bounds.' :
+    'Ensemble winds unavailable. Showing the forecast path alone.');
+  requestFrame();
+}
+function updateSpread(path) {
+  el('spread').hidden = !path;
+  if (!path && !worker) return;
+  const id = ++job;
+  if (!path) {
+    band = null;
+    worker.postMessage({ id });
+    return;
+  }
+  if (!band) txt('spread', 'Calculating forecast uncertainty…');
+  try {
+    if (!worker) {
+      worker = new Worker(new URL('./uncertainty-worker.js?v=1', import.meta.url), { type: 'module' });
+      worker.onmessage = ({ data }) => {
+        if (data.id !== job) return;
+        if (data.error) console.warn('Ensemble winds unavailable', data.error);
+        showSpread(data.band);
+      };
+      worker.onerror = () => {
+        worker.terminate();
+        worker = null;
+        showSpread(null);
+      };
+    }
+    worker.postMessage({ id, path });
+  } catch (error) {
+    console.warn('Forecast uncertainty unavailable', error);
+    showSpread(null);
+  }
+}
 function clearWind() {
   weatherRequest?.abort();
   weatherRequest = null;
+  if (outlook) updateSpread(null);
   projection = outlook = null;
   nextWeather = retryOutlook = 0;
 }
@@ -272,6 +311,7 @@ async function updateWind() {
     if (weatherRequest === request) {
       weatherRequest = null;
       nextWeather = now + (projection ? 60 : 300);
+      updateSpread(outlook);
       timeline(follow ? null : t);
     }
   }
@@ -318,6 +358,8 @@ function showReadings(p, prefix = '') {
   txt(prefix + 'height', feet(alt));
   txt(prefix + 'speed', miles(speed));
   txt(prefix + 'distance', miles(km));
+  const angle = sunAngle(p);
+  txt(prefix + 'sun-elevation', num(Math.abs(angle) < 0.05 ? 0 : angle, 1));
 }
 
 function seek(when) {
@@ -688,7 +730,7 @@ function render(now) {
     if (t >= end) setPlay(false);
   }
   const oldSegments = view.routeSegments;
-  const cam = view.frame(point, track, dt, estimates, playing || !!routeSeek);
+  const cam = view.frame(point, track, dt, estimates, playing || !!routeSeek, band);
   if (pointer && oldSegments !== view.routeSegments) updatePathHover();
   if (pointer || point.launch || !el('reference').hidden) updatePhoto();
   const hideLegend = !estimates.length || cam?.range < 100;

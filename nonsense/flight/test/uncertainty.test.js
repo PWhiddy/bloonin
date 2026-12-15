@@ -1,0 +1,100 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { R, distance } from '../public/src/data.js';
+import { advance } from '../public/src/wind.js';
+import { envelope, propagate, uncertainty } from '../public/src/uncertainty.js';
+
+const hour = 3600;
+const start = { lat: 0, lon: 179.9, t: 1797318000, alt: 12176, km: 0 };
+function route(hours) {
+  const path = [start];
+  while (path.at(-1).t < start.t + hours * hour)
+    path.push(advance(path.at(-1), { east: 25, north: 0 }, 600));
+  return path;
+}
+const winds = Array.from({ length: 40 }, (_, i) =>
+  [8 * Math.cos(i * Math.PI / 20), 3 * Math.sin(i * Math.PI / 20)]);
+const field = (hours, values = winds) =>
+  ({ t: start.t + hours * hour, values, dx: [0, 0], dy: [0, 0] });
+const metres = (a, b) => distance(a, b) * (1 + a.alt / R);
+
+test('coherent winds give a widening band and a rounded end across the date line', () => {
+  const path = route(1);
+  const { left, right, tip } = envelope(path, propagate(path, [field(0), field(1)]));
+  assert.equal(metres(left[0], start), 0);
+  assert.equal(metres(right[0], start), 0);
+  assert.ok(left.every((p, i) => p.t === path[i].t && Math.abs(p.lon) <= 180));
+  for (let i = 1; i < left.length; i++) {
+    assert.ok(left[i].lat > left[i - 1].lat && right[i].lat < right[i - 1].lat);
+  }
+  assert.deepEqual(tip[0], left.at(-1));
+  assert.deepEqual(tip.at(-1), right.at(-1));
+  const end = path.at(-1), nose = tip[(tip.length - 1) / 2];
+  assert.ok(nose.lon > end.lon);
+  assert.ok(Math.abs(metres(end, nose) - 8 * hour) < 1);
+  assert.ok(Math.abs(metres(end, tip[0]) - 3 * hour) < 1);
+  assert.ok(tip.every(p => p.alt === start.alt && p.t === end.t && Number.isFinite(p.lat)));
+});
+
+test('opposing winds can reconverge and local wind shear can increase dispersion', () => {
+  const path = route(1);
+  const reversed = winds.map(([x, y]) => [-x, -y]);
+  const converging = propagate(path, [field(0), field(1, reversed)]);
+  assert.ok(Math.hypot(...converging[3][0]) > 7000);
+  assert.ok(Math.hypot(...converging.at(-1)[0]) < 1);
+  const shear = [field(0), field(1)].map(f => ({ ...f, dx: [4, 0] }));
+  assert.ok(propagate(path, shear).at(-1)[0][0] > 8 * hour);
+});
+
+test('the 90% ellipse excludes extreme outliers and adds no artificial spread', () => {
+  const path = route(1);
+  const offsets = [...winds, [800, 0], [-800, 0], [0, 300], [0, -300]];
+  const tracks = path.map(() => offsets.map(() => [0, 0]));
+  tracks[tracks.length - 1] = offsets;
+  const { left, right } = envelope(path, tracks);
+  assert.deepEqual(left.slice(0, -1), right.slice(0, -1));
+  assert.ok(Math.abs(metres(left.at(-1), right.at(-1)) - 6) < 0.01);
+});
+
+test('48-hour weather requests preserve complete members, reuse nearby winds and honor cancellation', async t => {
+  const path = route(48), signal = new AbortController().signal;
+  let batches = 0, calls = 0, unavailable = false;
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls++;
+    if (unavailable) return { ok: false, status: 503 };
+    const { pathname, searchParams: query } = new URL(url);
+    const ensemble = pathname === '/v1/ensemble';
+    assert.equal(options.cache, 'no-store');
+    if (ensemble) {
+      batches++;
+      assert.equal(query.get('models'), 'ecmwf_ifs025');
+    }
+    const time = [];
+    const timestamp = key => Date.parse(query.get(key) + 'Z') / 1000;
+    for (let s = timestamp('start_hour'); s <= timestamp('end_hour'); s += hour) time.push(s);
+    const hourly = { time };
+    for (let id = 0; id < (ensemble ? 51 : 1); id++) {
+      if (id === 15 && batches === 2) continue;
+      const member = id ? '_member' + String(id).padStart(2, '0') : '';
+      for (const [level, height] of [[200, 11800], [150, 13500]]) {
+        const key = level + 'hPa' + member;
+        hourly['geopotential_height_' + key] = time.map(() => height);
+        hourly['wind_speed_' + key] = time.map(() => 23 + id % 5);
+        hourly['wind_direction_' + key] = time.map(() => 267 + id % 7);
+      }
+    }
+    return { ok: true, json: async () => query.get('latitude').split(',').map(() => ({ hourly })) };
+  });
+  const band = await uncertainty(path, signal);
+  assert.equal(band.members, 50);
+  assert.equal(batches, 3);
+  assert.equal(calls, 6);
+  assert.ok(metres(band.left.at(-1), band.right.at(-1)) > 10000);
+  const later = dt => path.map(p => ({ ...p, t: p.t + dt }));
+  const next = await uncertainty(later(60), signal);
+  assert.equal(next.left[0].t, start.t + 60);
+  assert.equal(calls, 6);
+  await assert.rejects(uncertainty(path, AbortSignal.abort()), { name: 'AbortError' });
+  unavailable = true;
+  await assert.rejects(uncertainty(later(1800), signal), /503/);
+});

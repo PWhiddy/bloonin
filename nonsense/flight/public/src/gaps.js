@@ -1,6 +1,6 @@
 // Retrospective wind reconstruction between two known positions.
-import { DEG, GAP_SECONDS, R, distance } from './data.js?v=5';
-import { advance, pressureLevels, windAt, windProfiles } from './wind.js?v=4';
+import { DEG, GAP_SECONDS, R, distance } from './data.js?v=6';
+import { advance, pressureLevels, windAt, windProfiles } from './wind.js?v=5';
 
 const hour = 3600;
 const isoHour = t => new Date(t * 1000).toISOString().slice(0, 13) + ':00';

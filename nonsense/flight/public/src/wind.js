@@ -1,6 +1,6 @@
 // Open-Meteo gives meteorological directions (where wind comes FROM).
 // Convert to east and north components before averaging across 0° or 360°.
-import { R, DEG, wrap, clamp, distance } from './data.js?v=5';
+import { R, DEG, wrap, clamp, distance } from './data.js?v=6';
 
 const levels = [
   [1000, 110], [975, 320], [950, 500], [925, 800], [900, 1000], [850, 1500],
@@ -16,11 +16,11 @@ function mix(a, b, f) {
   return { east: a.east + (b.east - a.east) * f, north: a.north + (b.north - a.north) * f };
 }
 
-export function windAt(hourly, pressures, altitude, t) {
+export function windAt(hourly, pressures, altitude, t, member = '') {
   const at = i => {
     const samples = [];
     for (const pressure of pressures) {
-      const key = pressure + 'hPa';
+      const key = pressure + 'hPa' + member;
       const h = hourly['geopotential_height_' + key]?.[i];
       const speed = hourly['wind_speed_' + key]?.[i];
       const from = hourly['wind_direction_' + key]?.[i];
@@ -33,7 +33,7 @@ export function windAt(hourly, pressures, altitude, t) {
     // The launch can be below the lowest pressure surface. In that case
     // use the model's near-surface wind measured 10 m above local ground.
     if (upper === 0) {
-      const speed = hourly.wind_speed_10m?.[i], from = hourly.wind_direction_10m?.[i];
+      const speed = hourly['wind_speed_10m' + member]?.[i], from = hourly['wind_direction_10m' + member]?.[i];
       if (Number.isFinite(speed) && speed >= 0 && speed <= 200 && Number.isFinite(from))
         return { east: -speed * Math.sin(from * DEG), north: -speed * Math.cos(from * DEG) };
     }
@@ -67,7 +67,8 @@ export async function windProfiles(host, locations, pressures, window, signal) {
     hourly: fields.join(','), wind_speed_unit: 'ms', timeformat: 'unixtime',
     cell_selection: 'nearest', ...window,
   });
-  const response = await fetch('https://' + host + '/v1/forecast?' + query, {
+  const endpoint = host === 'ensemble-api.open-meteo.com' ? 'ensemble' : 'forecast';
+  const response = await fetch('https://' + host + '/v1/' + endpoint + '?' + query, {
     cache: 'no-store', credentials: 'omit', signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]),
   });
   if (!response.ok) throw Error('Weather service returned ' + response.status);

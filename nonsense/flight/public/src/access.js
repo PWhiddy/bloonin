@@ -8,7 +8,7 @@ password.addEventListener('input', () => {
 });
 form.addEventListener('submit', event => {
   event.preventDefault();
-  if (password.value !== 'wanderers') {
+  if (password.value !== 'wanderer') {
     error.textContent = 'Incorrect password.';
     password.setAttribute('aria-invalid', 'true');
     password.value = '';

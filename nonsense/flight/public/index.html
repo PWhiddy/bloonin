@@ -5,7 +5,7 @@
     <meta name="referrer" content="no-referrer" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; object-src 'none'; connect-src 'self' blob: data: https://db1.wspr.live https://server.arcgisonline.com https://elevation-tiles-prod.s3.amazonaws.com https://api.open-meteo.com https://historical-forecast-api.open-meteo.com"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; object-src 'none'; connect-src 'self' blob: data: https://db1.wspr.live https://server.arcgisonline.com https://elevation-tiles-prod.s3.amazonaws.com https://api.open-meteo.com https://ensemble-api.open-meteo.com https://historical-forecast-api.open-meteo.com"
     />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Bloonin · Flight tracker</title>
@@ -25,12 +25,11 @@
     <meta name="theme-color" content="#091927" />
     <link rel="icon" type="image/svg+xml" href="./mark.svg?v=2" />
     <link rel="preload" href="./flight.glb.gz" as="fetch" crossorigin />
-    <link rel="stylesheet" href="./style.css?v=14" />
-    <script defer src="./src/access.js"></script>
+    <link rel="stylesheet" href="./style.css?v=16" />
+    <script defer src="./src/access.js?v=2"></script>
   </head>
   <body>
     <form id="access" autocomplete="off" aria-label="Private access">
-      <p>Please don't share this link.</p>
       <div>
         <label for="password">Password</label>
         <input id="password" type="password" size="14" required autofocus
@@ -56,9 +55,9 @@
           ><i data-icon="down"></i>
         </div>
         <div class="connection" id="connection" role="status">
+          <span id="reception"></span>
           <span id="feed">Listening…</span>
           <span id="recent">Last heard &lt;1m ago</span>
-          <span id="reception"></span>
         </div>
         <button
           id="options"
@@ -87,6 +86,10 @@
             <div class="label"><span id="distance-label">Distance</span></div>
             <strong id="distance">—</strong> <small>mi</small>
           </div>
+          <div>
+            <span class="label">Sun elevation</span>
+            <strong id="sun-elevation">—</strong> <small>°</small>
+          </div>
         </div>
       </section>
       <img id="reference" hidden alt="" />
@@ -100,6 +103,7 @@
           <div><span class="label" id="path-alt-label"></span><strong id="path-height"></strong><small>ft</small></div>
           <div><span class="label" id="path-speed-label"></span><strong id="path-speed"></strong><small>mph</small></div>
           <div><span class="label" id="path-distance-label"></span><strong id="path-distance"></strong><small>mi</small></div>
+          <div><span class="label">Sun elevation</span><strong id="path-sun-elevation"></strong><small>°</small></div>
         </div>
         <img id="path-launch" hidden src="./photos/launch.webp" width="562" height="1000"
           alt="Balloon lifting off from a Brooklyn rooftop" fetchpriority="low" />
@@ -143,6 +147,7 @@
         <label>Estimate now and forecast 48 hours<input type="checkbox" checked id="predict" /></label>
         <p id="wind-status" role="status"></p>
         <p id="cutoff" hidden></p>
+        <p id="spread" hidden></p>
         <label>Estimate gaps over 1 hour<input type="checkbox" checked id="fill-gaps" /></label>
         <p id="gap-status" role="status"></p>
         <p>Wind estimates use <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>. Inside gaps, the route connects known positions and altitude changes linearly. After the last fix, altitude is held constant.</p>
@@ -234,6 +239,6 @@
         </div>
       </footer>
     </main>
-    <script type="module" src="./src/main.js?v=14"></script>
+    <script type="module" src="./src/main.js?v=16"></script>
   </body>
 </html>

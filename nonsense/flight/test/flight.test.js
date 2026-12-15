@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import { decode, decodeReports, tracks, epoch, sample, regionAt, distance, query } from '../public/src/data.js';
-import { basis, normal, ephemeris } from '../public/src/earth.js';
+import { basis, normal, sunAngle } from '../public/src/earth.js';
 import { Vector3 } from '../public/lib/three.module.js';
 
 const history = JSON.parse(fs.readFileSync('public/history.json'));
@@ -84,9 +84,8 @@ test('local vertical and solar direction against Astral without refraction', () 
   const p = dec.at(-1),
     u = normal(p.lat, p.lon);
   assert.ok(new Vector3(0, 1, 0).applyMatrix4(basis(p.lat, p.lon)).distanceTo(u) < 1e-9);
-  const el = (t) => (Math.asin(ephemeris(t).sun.dot(u)) * 180) / Math.PI;
-  assert.ok(Math.abs(el(p.t) - 22.292382) < 0.01);
-  assert.ok(Math.abs(el(p.t + 43200) + 62.198224) < 0.01);
+  assert.ok(Math.abs(sunAngle(p) - 22.292382) < 0.01);
+  assert.ok(Math.abs(sunAngle({ ...p, t: p.t + 43200 }) + 62.198224) < 0.01);
 });
 test('refresh requests the same band and callsigns, and rejects incomplete responses', async () => {
   const old = globalThis.fetch;

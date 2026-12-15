@@ -10,7 +10,9 @@ Hover over the probe or balloon at close range to see its photograph. Zoom out t
 
 The December 13, 2026 flight starts at the supplied launch position (40.694462, −73.963566) at 08:10 EST (13:10 UTC), 30 m above sea level. This point sets the distance origin and leaves the radio history and reception status unchanged. The first complete WSPR fix is at 15:30 UTC.
 
-Thin vertical lines on the timeline mark sunrise and sunset along the flight, including the estimated sections. Hover or focus for UTC times and click to jump there. These estimates use the Sun’s centre crossing the geometric horizon at the balloon’s altitude. They ignore atmospheric refraction and local terrain. Gaps without a route have no markers.
+**Sun elevation** shows the angle of the Sun above the local horizontal at the selected position and UTC time, including on estimated and forecast sections. The route preview shows the angle at the hovered point. Changing the scene lighting leaves these readings unchanged.
+
+Thin vertical lines on the timeline mark sunrise and sunset along the flight, including the estimated sections. Hover or focus for UTC times and click to jump there. These estimates use the Sun’s centre crossing the geometric horizon at the balloon’s altitude. At altitude the horizon dips below horizontal, so the Sun can still be visible at a slightly negative elevation. The estimates ignore atmospheric refraction and local terrain. Gaps without a route have no markers.
 
 ## Run locally
 
@@ -43,6 +45,10 @@ The browser requests [Open-Meteo pressure-level winds](https://open-meteo.com/en
 The viewer includes 14 archived wind samples for the initial climb and 19 for the December 13–14 Atlantic crossing in `public/winds.json`. It uses them only when the time, position, altitude and probe variant of both endpoints match. Other gaps request winds dynamically. While waiting for winds or if the service is unreachable, the viewer shows a direct great-circle route labelled **Interpolated**. It replaces that route when winds arrive.
 
 **Estimate now and forecast 48 hours** assumes the balloon stays at its last reported altitude and moves with the wind. The viewer estimates the current position, then requests hourly forecast winds along the expected route for the next two days. It updates about once per minute and reuses nearby hourly profiles in this tab for up to 30 minutes. Uncertainty grows with time, especially during ascent or descent.
+
+The two outlines around the gray dots show how differences in forecast winds affect the route. The viewer samples the [ECMWF ensemble via Open-Meteo](https://open-meteo.com/en/docs/ensemble-api) every six hours along the path, with intermediate wind estimates every three hours. It follows each member's departures from the ensemble mean over time. Wind samples 120 km north, south, east and west of each location help estimate how the wind changes as the balloon drifts away from the expected route.
+
+At each time step the viewer fits an ellipse around the dotted route, sized to include 90% of the simulated positions. The side boundaries can narrow where the winds converge. The forward half of the final ellipse rounds the tip according to the spread in distance traveled. All simulations start at the same current estimate and hold altitude constant. This leaves out errors in the starting position and changes in altitude. The 90% describes the simulations at each time step, with no guarantee the balloon stays inside the outlines. If fewer than 20 members have complete data or the ensemble request fails, the dotted forecast remains available on its own.
 
 If future winds are unavailable, the slider ends at the current estimate. If winds since the last fix are missing, the last fix is below 328 ft or it is more than 48 hours old, the viewer stops at the last report.
 

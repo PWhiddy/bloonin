@@ -259,9 +259,8 @@ export class View {
     let factor =
       name === 'rig' ? (this.w < 700 ? 1.34 : 1.04) : Math.max(1, (wide ? 1.1 : 0.96) * correction);
     if (name === 'rig' && this.w < 700 && this.h > this.w) {
-      // Leave space above the balloon for all three readings plus the
-      // estimate status, even if it appears after this preset is selected.
-      const top = document.querySelector('.readings').getBoundingClientRect().top + 128;
+      // Keep the balloon below the telemetry at the current mobile font size.
+      const top = document.querySelector('.readings').getBoundingClientRect().bottom + 8;
       const available = Math.max(80, this.h * 0.463 - top);
       factor = Math.max(factor, 0.33 * this.h / available);
     }
@@ -284,11 +283,12 @@ export class View {
     this.onView?.(name);
     this.invalidate();
   }
-  frame(p, track, dt, estimates, playing = false) {
+  frame(p, track, dt, estimates, playing = false, band = null) {
     const { cam: c, goal: g, camera } = this;
     if (!p) return;
-    const pathChanged = this.path !== track.points || this.estimates !== estimates;
+    const pathChanged = this.path !== track.points || this.estimates !== estimates || this.band !== band;
     if (pathChanged) {
+      this.band = band;
       this.path = track.points;
       this.estimates = estimates;
       // The geographic positions don't change as the camera moves. Reuse
@@ -302,6 +302,7 @@ export class View {
       };
       this.path.forEach(add);
       for (const { points } of estimates) points.forEach(add);
+      if (band) for (const edge of [band.left, band.right, band.tip]) edge.forEach(add);
       this.center = box.getCenter(vec());
       const span = box.getSize(vec()).length();
       const oldRange = this.fitRange;
@@ -434,6 +435,9 @@ export class View {
       if (nearest.length() < R - 1) return null;
       return toPixel(v, point.t);
     };
+    // The envelope is at flight altitude. Project its edges with the same
+    // horizon test as the track, but keep route picking on the centerline.
+    if (this.band) drawEnvelope(x, this.band, pos, alpha);
     // Use exactly the geometry drawn on the HUD. A hidden endpoint,
     // signal gap or new stroke breaks both drawing and hit testing.
     const trace = (path, a, b) => {
@@ -587,4 +591,49 @@ export class View {
     }
     x.restore();
   }
+}
+
+// Fill adjacent strips in a single operation to avoid alpha seams. Break
+// strokes at occluded vertices instead of closing them across the globe.
+function drawEnvelope(ctx, band, pos, alpha) {
+  const outline = new Path2D(), area = new Path2D();
+  function edge(points) {
+    let previous = null;
+    return points.map(point => {
+      const p = pos(point);
+      if (p) {
+        if (previous) outline.lineTo(p.x, p.y);
+        else outline.moveTo(p.x, p.y);
+      }
+      previous = p;
+      return p;
+    });
+  }
+  const left = edge(band.left), right = edge(band.right), tip = edge(band.tip);
+  for (let i = 1; i < left.length; i++) {
+    const a = left[i - 1], b = left[i], c = right[i], d = right[i - 1];
+    if (!a || !b || !c || !d) continue;
+    area.moveTo(a.x, a.y);
+    area.lineTo(b.x, b.y);
+    area.lineTo(c.x, c.y);
+    area.lineTo(d.x, d.y);
+    area.closePath();
+  }
+  if (tip.every(Boolean)) {
+    area.moveTo(tip[0].x, tip[0].y);
+    for (const p of tip) area.lineTo(p.x, p.y);
+    area.closePath();
+  }
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = 'rgba(206, 222, 239, .10)';
+  ctx.fill(area);
+  ctx.lineJoin = ctx.lineCap = 'round';
+  ctx.lineWidth = 2.5;
+  ctx.strokeStyle = 'rgba(10, 18, 27, .48)';
+  ctx.stroke(outline);
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = 'rgba(231, 239, 248, .86)';
+  ctx.stroke(outline);
+  ctx.restore();
 }
