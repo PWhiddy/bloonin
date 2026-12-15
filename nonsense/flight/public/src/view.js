@@ -1,12 +1,13 @@
 import * as T from '../lib/three.module.js';
 import { Earth, normal, basis } from './earth.js?v=11';
 import { Rig, balloonCenter, fitRigCamera } from './rig.js?v=12';
-import { R, DEG, clamp, GAP_SECONDS } from './data.js?v=6';
+import { R, DEG, clamp, GAP_SECONDS } from './data.js?v=7';
 const vec = (...a) => new T.Vector3(...a);
 const tween = (a, b, t) => a + (b - a) * t;
 const xyz = (p) => normal(p.lat, p.lon).multiplyScalar(R + p.alt);
 const spacing = { probe: 0.34, balloon: 2.02, rig: 19.6, globe: 22800000 };
 const forecastColor = online => online === false ? '#888e96' : '#eef0f3';
+const partialColor = '#c39aff';
 const pose = {
   probe: [-0.52, 0.225],
   balloon: [0.03, -0.38],
@@ -185,8 +186,15 @@ export class View {
     const start = this.launchPixel;
     const radius = touch ? 10 : 6;
     if (start && Math.hypot(x - start.x, y - start.y) <= radius) return start;
-    for (const edge of this.contactPixels)
-      if (Math.hypot(x - edge.x, y - edge.y) <= radius) return edge;
+    let nearest, best = radius;
+    for (const edge of this.contactPixels) {
+      const dist = Math.hypot(x - edge.x, y - edge.y);
+      if (dist <= best) {
+        nearest = edge;
+        best = dist;
+      }
+    }
+    if (nearest) return nearest;
     return closestPathPoint(this.routeSegments, x, y, touch ? 18 : 12);
   }
   photoAt(x, y) {
@@ -515,28 +523,29 @@ export class View {
         disk(node, 2.2, '#cdfefe');
       }
     if (this.estimates.length) {
-      const drift = (points, opacity, color = null) => {
+      const fixes = [];
+      const drift = (points, opacity, color, dotted = false) => {
         if (points.length < 2) return;
         const line = new Path2D();
         let last = null;
         for (const sample of points) last = trace(line, last, pos(sample));
         x.globalAlpha = alpha * opacity;
-        if (color) x.setLineDash([0.1, 7]);
-        x.lineWidth = color ? 5.4 : 5;
-        x.strokeStyle = color ? '#101820bd' : '#281708bb';
+        if (dotted) x.setLineDash([0.1, 7]);
+        x.lineWidth = dotted ? 5.4 : 5;
+        x.strokeStyle = dotted ? '#101820bd' : '#281708bb';
         x.stroke(line);
-        x.lineWidth = color ? 3.2 : 2.8;
-        x.strokeStyle = color || '#ffbc62';
+        x.lineWidth = dotted ? 3.2 : 2.8;
+        x.strokeStyle = color;
         x.stroke(line);
-        if (color) x.setLineDash([]);
+        if (dotted) x.setLineDash([]);
       };
-      for (const { points: segment, online } of this.estimates) {
+      for (const { points: segment, online, partial, marker } of this.estimates) {
         const first = segment[0], last = segment.at(-1);
         if (last.forecasted) {
           // The first run starts at the present. Each subsequent run
           // starts on a predicted radio transition, never a received fix.
           const color = forecastColor(online);
-          drift(segment, 1, color);
+          drift(segment, 1, color, true);
           const edge = first.forecasted && pos(first);
           if (edge) {
             this.contactPixels.push(edge);
@@ -545,8 +554,9 @@ export class View {
           }
           continue;
         }
-        if (p.t >= last.t) drift(segment, 1);
-        else if (p.t <= first.t) drift(segment, 0.48);
+        const color = partial ? partialColor : '#ffbc62';
+        if (p.t >= last.t) drift(segment, 1, color);
+        else if (p.t <= first.t) drift(segment, 0.48, color);
         else {
           const before = segment.filter(a => a.t <= p.t);
           const after = segment.filter(a => a.t >= p.t);
@@ -554,17 +564,36 @@ export class View {
             before.push(p);
             after.unshift(p);
           }
-          drift(before, 1);
-          drift(after, 0.48);
+          drift(before, 1, color);
+          drift(after, 0.48, color);
+        }
+        if (partial) {
+          // Keep a single two-minute slot visible and selectable at globe scale.
+          const hit = pos(marker);
+          if (hit) {
+            this.contactPixels.push(hit);
+            x.globalAlpha = alpha * (hit.t <= p.t ? 1 : 0.65);
+            disk(hit, 4, '#1a132a');
+            disk(hit, 2.8, partialColor);
+          }
+          continue;
         }
         for (const anchor of [first, last]) {
           if (anchor.projected) continue;
           const fix = pos(anchor);
           if (!fix) continue;
+          fixes.push(fix);
           x.globalAlpha = alpha * (anchor.t <= p.t ? 1 : 0.55);
           disk(fix, 6, '#132430');
           disk(fix, 4, '#70f4cb');
         }
+      }
+      // A partial slot and a complete fix may project to adjacent pixels.
+      // Keep the fix selectable and its mint center visible in the overview.
+      for (const fix of fixes) {
+        x.globalAlpha = alpha * (fix.t <= p.t ? 1 : 0.55);
+        disk(fix, 2, '#70f4cb');
+        this.contactPixels.push(fix);
       }
       x.globalAlpha = alpha;
     }
@@ -582,12 +611,13 @@ export class View {
     this.pulse.hidden = !mark;
     if (mark) {
       this.pulse.classList.toggle('projected', !!p.projected);
+      this.pulse.classList.toggle('partial', !!p.partial);
       this.pulse.classList.toggle('forecasted', !!p.forecasted);
       this.pulse.style.left = mark.x + 'px';
       this.pulse.style.top = mark.y + 'px';
       disk(mark, 9, '#132430');
       disk(mark, 7, '#ebffff');
-      disk(mark, 5, p.forecasted ? '#9098a3' : p.projected ? '#ffae4a' : '#16d9ad');
+      disk(mark, 5, p.forecasted ? '#9098a3' : p.partial ? partialColor : p.projected ? '#ffae4a' : '#16d9ad');
     }
     x.restore();
   }

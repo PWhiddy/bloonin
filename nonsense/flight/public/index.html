@@ -25,7 +25,7 @@
     <meta name="theme-color" content="#091927" />
     <link rel="icon" type="image/svg+xml" href="./mark.svg?v=2" />
     <link rel="preload" href="./flight.glb.gz" as="fetch" crossorigin />
-    <link rel="stylesheet" href="./style.css?v=16" />
+    <link rel="stylesheet" href="./style.css?v=17" />
     <script defer src="./src/access.js?v=2"></script>
   </head>
   <body>
@@ -164,6 +164,7 @@
         <p class="touch-help">Drag to orbit or pinch to zoom. Tap the model for a photo. Hold the route for details or tap it to jump to that time. Tap elsewhere to dismiss.</p>
         <p class="touch-help" id="heard-at"></p>
         <p id="source"></p>
+        <p>Lavender marks partial transmissions. Receivers heard some frames of a sequence, so the position is still estimated. Each lavender dot marks the last message in a group.</p>
         <p>Ground speed is averaged between fixes. Cloud cover and wind motion are illustrative.</p>
         <a href="credits.html" target="_blank" rel="noopener">Data and map credits</a>
       </aside>
@@ -178,7 +179,7 @@
             <button data-mode="globe">Earth</button>
           </nav>
           <div id="legend" hidden>
-            <span>Online</span><span>Offline</span>
+            <span>Online</span><span id="partial-key" hidden>Partial</span><span>Offline</span>
             <span id="forecast-key" hidden>Forecasted</span>
             <span id="forecast-off-key" hidden>Forecast offline</span>
           </div>
@@ -212,6 +213,8 @@
                 <path id="topline" />
                 <path id="estimate-area" />
                 <path id="estimate-line" />
+                <path id="partial-area" />
+                <path id="partial-line" />
                 <path id="forecast-area" />
                 <path id="forecast-line" />
                 <path id="forecast-off-line" />
@@ -239,6 +242,6 @@
         </div>
       </footer>
     </main>
-    <script type="module" src="./src/main.js?v=17"></script>
+    <script type="module" src="./src/main.js?v=18"></script>
   </body>
 </html>

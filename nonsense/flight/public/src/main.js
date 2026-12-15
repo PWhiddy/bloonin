@@ -1,6 +1,6 @@
 import { MathUtils } from '../lib/three.module.js';
-import { liveFeed, replayPoints, sample, geography, clamp, GAP_SECONDS } from './data.js?v=6';
-import { View } from './view.js?v=15';
+import { liveFeed, replayPoints, partialSections, sample, geography, clamp, GAP_SECONDS } from './data.js?v=7';
+import { View } from './view.js?v=16';
 import { sunAngle, solarEvents, contactCutoff, forecastWindows } from './earth.js?v=11';
 import { icon } from './icons.js?v=8';
 import { maxAge, project, forecastPath } from './wind.js?v=5';
@@ -24,7 +24,7 @@ let first, lastFix, end, replay, peak;
 let routeSeek = null, lastHeard, receptionTimer;
 let projection = null, outlook = null, weatherRequest, weatherKey, nextWeather = 0, retryOutlook = 0;
 let gaps = [], estimates = [], gapRequest, gapKey, retryGaps = 0;
-let windows = [];
+let windows = [], partials = [];
 const gapCache = new Map();
 const savedWinds = fetch('./winds.json', { cache: 'no-store' })
   .then(r => r.ok ? r.json() : null)
@@ -157,7 +157,9 @@ function timeline(cursor) {
       (count === 1 ? ' observed start or stop.' : ' observed starts and stops.') +
       ' Circles mark predicted changes. Reception can vary.');
   }
-  estimates = [...past.map(points => ({ points })), ...windows];
+  partials = partialSections(replay, track.partials, projection?.at(-1).t ?? lastFix);
+  estimates = [...past.map(points => ({ points })), ...partials, ...windows];
+  el('partial-key').hidden = !partials.length;
   const calibrated = windows[0]?.online != null;
   el('forecast-key').hidden = !outlook;
   el('forecast-off-key').hidden = !calibrated;
@@ -194,6 +196,8 @@ function timeline(cursor) {
   el('profile').setAttribute('d', reported.map(area).join(''));
   el('estimate-line').setAttribute('d', past.map(path).join(''));
   el('estimate-area').setAttribute('d', past.map(area).join(''));
+  el('partial-line').setAttribute('d', partials.map(s => path(s.points)).join(''));
+  el('partial-area').setAttribute('d', partials.map(s => area(s.points)).join(''));
   el('forecast-line').setAttribute('d', windows.filter(w => w.online !== false).map(w => path(w.points)).join(''));
   el('forecast-off-line').setAttribute('d', windows.filter(w => w.online === false).map(w => path(w.points)).join(''));
   el('forecast-area').setAttribute('d', outlook ? area(outlook) : '');
@@ -202,11 +206,16 @@ function timeline(cursor) {
     ...past.map(run => [run, 'var(--amber)']),
     ...windows.map(w => [w.points, w.online === false ? 'var(--forecast-off)' : 'var(--forecast)']),
   ].sort(([a], [b]) => a[0].t - b[0].t);
-  const stops = sections.map(([run, color]) => {
+  const stop = (run, color, base) => {
     const start = x(run[0]) / 10 + '%', end = x(run.at(-1)) / 10 + '%';
-    return '#687078 ' + start + ', ' + color + ' ' + start + ' ' + end + ', #687078 ' + end;
-  });
+    return base + ' ' + start + ', ' + color + ' ' + start + ' ' + end + ', ' + base + ' ' + end;
+  };
+  const stops = sections.map(([run, color]) => stop(run, color, '#687078'));
   scrub.style.setProperty('--sections', 'linear-gradient(to right,' + stops.join(',') + ')');
+  // Overlay both ordinary fix-to-fix interpolation and wind estimates.
+  const partialStops = partials.map(({ points }) => stop(points, 'var(--partial)', 'transparent'));
+  scrub.style.setProperty('--partials', partialStops.length ?
+    'linear-gradient(to right,' + partialStops.join(',') + ')' : 'none');
   drawSunEvents(span);
   el('hover').hidden = true;
   // Live follows the join between the amber estimate and the gray forecast.
@@ -332,6 +341,12 @@ setInterval(updateWind, 15000);
 
 // These describe the selected route time. Last heard always uses real radio
 // traffic and the wall clock, including while replaying a forecast.
+function readingAt(time) {
+  const p = sample(replay, time);
+  if (!p.gap && !p.forecasted && partials.some(s => s.start <= p.t && p.t < s.end))
+    return { ...p, partial: true };
+  return p;
+}
 function routeStatus(p) {
   if (p.forecasted) {
     const run = windows.findLast(w => p.t >= w.points[0].t);
@@ -339,6 +354,7 @@ function routeStatus(p) {
   }
   if (p.gap) return 'Offline';
   if (p.launch) return 'Launch';
+  if (p.partial) return 'Partial transmission';
   return p.projected ? 'Offline' : 'Online';
 }
 function showReadings(p, prefix = '') {
@@ -351,12 +367,13 @@ function showReadings(p, prefix = '') {
   }
   const source = el(prefix + 'estimate');
   source.hidden = false;
-  source.classList.toggle('online', !projected && !p.gap);
+  source.classList.toggle('online', !projected && !p.gap && !p.partial);
+  source.classList.toggle('partial', !!p.partial);
   source.classList.toggle('forecasted', !!p.forecasted);
   txt(prefix + 'estimate', routeStatus(p) + (p.provisional ? ' · Interpolated' : ''));
-  txt(prefix + 'alt-label', reconstructed ? 'Est. altitude' : projected ? 'Last altitude' : 'Altitude');
-  txt(prefix + 'speed-label', projected ? 'Est. speed' : 'Ground speed');
-  txt(prefix + 'distance-label', projected ? 'Est. distance' : 'Distance');
+  txt(prefix + 'alt-label', reconstructed || (p.partial && !projected) ? 'Est. altitude' : projected ? 'Last altitude' : 'Altitude');
+  txt(prefix + 'speed-label', projected || p.partial ? 'Est. speed' : 'Ground speed');
+  txt(prefix + 'distance-label', projected || p.partial ? 'Est. distance' : 'Distance');
   txt(prefix + 'coords', coord(lat, 'N', 'S') + '   ' + coord(lon, 'E', 'W'));
   txt(prefix + 'height', feet(alt));
   txt(prefix + 'speed', miles(speed));
@@ -367,12 +384,13 @@ function showReadings(p, prefix = '') {
 
 function seek(when) {
   t = clamp(when, first, end);
-  point = sample(replay, t);
+  point = readingAt(t);
   showReadings(point);
   if (!view) updatePhoto();
   const estimated = !!point.projected;
   el('slider').value = t;
   el('slider').classList.toggle('projected', estimated);
+  el('slider').classList.toggle('partial', !!point.partial);
   el('slider').classList.toggle('forecasted', !!point.forecasted);
   el('slider').style.setProperty('--pct', (end === first ? 1 : (t - first) / (end - first)) * 100 + '%');
   txt('clock', utc(point.t) + ' UTC');
@@ -427,12 +445,13 @@ function showPathHit(hit) {
   tip.hidden = dot.hidden = tick.hidden = !hit;
   el('space').classList.toggle('inspecting', !!hit);
   if (!hit) return;
-  const p = sample(replay, hit.t);
+  const p = readingAt(hit.t);
   showReadings(p, 'path-');
   el('path-launch').hidden = !p.launch;
   const time = Math.round(p.t);
   txt('path-time', day(time, true) + ' · ' + utc(time) + ' UTC');
   tip.classList.toggle('projected', !!p.projected);
+  tip.classList.toggle('partial', !!p.partial);
   tip.classList.toggle('forecasted', !!p.forecasted);
   dot.style.left = hit.x + 'px';
   dot.style.top = hit.y + 'px';
@@ -507,7 +526,8 @@ function updateReception() {
 function updateStatus() {
   if (!point) return;
   const age = Date.now() / 1000 - tracks[0].points.at(-1).t;
-  txt('age', point.forecasted ? 'Forecasted' : routeStatus(point));
+  txt('age', point.forecasted ? 'Forecasted' : point.partial ? 'Partial' : routeStatus(point));
+  el('age').classList.toggle('partial', !!point.partial);
   el('live').setAttribute('aria-pressed', follow);
   const showFix = follow && point.projected;
   el('live').title = showFix ? 'Return to the last reported fix' : 'Follow the latest position';
@@ -583,6 +603,7 @@ function showTimeHint(f, label, p) {
   const hint = el('hover');
   txt('hover', label);
   hint.classList.toggle('projected', !!p?.projected);
+  hint.classList.toggle('partial', !!p?.partial);
   hint.classList.toggle('forecasted', !!p?.forecasted);
   hint.hidden = false;
   const margin = Math.min(width, hint.offsetWidth) / 2;
@@ -609,7 +630,7 @@ el('slider').onpointermove = (e) => {
   const rect = el('slider').parentElement.getBoundingClientRect();
   const f = clamp((e.clientX - rect.left) / rect.width, 0, 1),
     s = first + f * (end - first);
-  const hovered = sample(replay, s);
+  const hovered = readingAt(s);
   showTimeHint(f, (day(first) === day(end) ? '' : day(s) + ' · ') + utc(s).slice(0, 5) +
     ' · ' + feet(hovered.alt) + ' ft · ' + routeStatus(hovered), hovered);
 };

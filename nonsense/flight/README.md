@@ -1,6 +1,8 @@
 # Bloonin flight tracker
 
-This local WebGL 2 viewer follows the V1 balloon. After the password prompt, the viewer opens in **Route** with the entire track in view. Drag to orbit, scroll or pinch to zoom, or use the named camera views. Mint **Online** sections connect reported positions. Amber **Offline** sections fill gaps and estimate drift from the last fix to the present. Gray dots trace the next 48 hours of forecast drift. The viewer shows altitude in feet, ground speed in mph and distance in miles.
+This local WebGL 2 viewer follows the V1 balloon. After the password prompt, the viewer opens in **Route** with the entire track in view. Drag to orbit, scroll or pinch to zoom, or use the named camera views. Mint **Online** sections connect reported positions. Lavender **Partial** sections show reception of incomplete WSPR sequences. Amber **Offline** sections show estimated drift during gaps in reception. Gray dots trace the next 48 hours of forecast drift. The viewer shows altitude in feet, ground speed in mph and distance in miles.
+
+The route and timeline group partial messages up to 30 minutes apart. Each lavender section ends after the last received two-minute slot or at the next complete fix, whichever comes first. Its dot marks the last message. Positions along these sections still come from the existing interpolation or wind estimate. If a late report completes a sequence, the viewer replaces its partial status with a fix. Only a complete fix resets the uncertainty bounds.
 
 Hover over any visible section of the route to see its UTC time, location, coordinates, altitude, speed and distance. A thin white line marks that time on the timeline. Click or tap the route to pause playback and move smoothly along the flight to that time. Dragging still orbits the camera.
 
