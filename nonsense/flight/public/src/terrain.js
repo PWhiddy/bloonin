@@ -46,14 +46,42 @@ export async function loadTile({ x, y, z }, elevation, signal) {
   }
 }
 
-// One elevation tile serves a 4x4 block of 64-segment imagery meshes. At
-// close range the imagery continues refining beyond the elevation pyramid.
+// Every patch of the same resolution has identical UVs, triangles and
+// skirt order. Share the immutable arrays, with separate attribute wrappers
+// so disposing one mesh doesn't invalidate a neighbour's GPU buffers.
+const layouts = new Map();
+function gridLayout(s) {
+  if (layouts.has(s)) return layouts.get(s);
+  const uv = [], faces = [], edge = [];
+  for (let i = 0; i <= s; i++) for (let j = 0; j <= s; j++) {
+    uv.push(j / s, i / s);
+    const k = i * (s + 1) + j;
+    if (i < s && j < s) faces.push(k, k + s + 1, k + 1, k + 1, k + s + 1, k + s + 2);
+  }
+  for (let i = 0; i < s; i++) edge.push(i);
+  for (let i = 0; i < s; i++) edge.push(s + i * (s + 1));
+  for (let i = 0; i < s; i++) edge.push((s + 1) ** 2 - 1 - i);
+  for (let i = s; i > 0; i--) edge.push(i * (s + 1));
+  edge.push(edge[0]);
+  for (let i = 0; i < edge.length; i++) {
+    const k = edge[i], j = uv.length / 2;
+    uv.push(uv[2 * k], uv[2 * k + 1]);
+    if (i) faces.push(edge[i - 1], k, j - 1, k, j, j - 1);
+  }
+  const layout = { uv: new Float32Array(uv), faces: new Uint16Array(faces), edge };
+  layouts.set(s, layout);
+  return layout;
+}
+
+// One elevation tile serves a 4x4 block of 64-segment imagery meshes.
 function grid(t, dem) {
   const n = 2 ** t.z;
   const s = t.z < 6 || dem?.value?.max ? 64 : 16;
   const [left, top, size] = dem ? region(t, dem.tile) : [0, 0, 1];
   const heights = dem?.value?.meters;
-  const verts = [], uv = [], faces = [], altitudes = [];
+  const { uv, faces, edge } = gridLayout(s);
+  // Keep doubles until the skirts have been computed from the edge vertices.
+  const altitudes = new Float64Array(uv.length / 2), verts = new Float64Array(3 * altitudes.length);
   const center = new T.Vector3().setFromSphericalCoords(
     R, Math.PI / 2 - latitude((t.y + 0.5) / n), Math.PI / 2 + longitude((t.x + 0.5) / n),
   );
@@ -69,33 +97,27 @@ function grid(t, dem) {
       const [a, b, col] = columns[j];
       const h = heights ? heights[row + col] : 0;
       const r = R + h;
-      verts.push(r * cos * a - center.x, r * sin - center.y, r * cos * b - center.z);
-      uv.push(j / s, i / s);
-      altitudes.push(h / 1000);
       const k = i * (s + 1) + j;
-      if (i < s && j < s) faces.push(k, k + s + 1, k + 1, k + 1, k + s + 1, k + s + 2);
+      verts[3 * k] = r * cos * a - center.x;
+      verts[3 * k + 1] = r * sin - center.y;
+      verts[3 * k + 2] = r * cos * b - center.z;
+      altitudes[k] = h / 1000;
     }
   }
   // Short vertical skirts close cracks between neighbours of different LODs.
-  const edge = [];
-  for (let i = 0; i < s; i++) edge.push(i);
-  for (let i = 0; i < s; i++) edge.push(s + i * (s + 1));
-  for (let i = 0; i < s; i++) edge.push((s + 1) ** 2 - 1 - i);
-  for (let i = s; i > 0; i--) edge.push(i * (s + 1));
   const depth = clamp(t.width / s * 1.5, 20, 2000);
-  for (let i = 0; i <= edge.length; i++) {
-    const k = edge[i % edge.length], j = altitudes.length;
-    const v = new T.Vector3().fromArray(verts, 3 * k).add(center).setLength(R + altitudes[k] * 1000 - depth).sub(center);
-    verts.push(v.x, v.y, v.z);
-    uv.push(uv[2 * k], uv[2 * k + 1]);
-    altitudes.push(altitudes[k]);
-    if (i) faces.push(edge[i - 1], k, j - 1, k, j, j - 1);
+  const v = new T.Vector3();
+  for (let i = 0; i < edge.length; i++) {
+    const k = edge[i], j = (s + 1) ** 2 + i;
+    v.fromArray(verts, 3 * k).add(center).setLength(R + altitudes[k] * 1000 - depth).sub(center);
+    v.toArray(verts, 3 * j);
+    altitudes[j] = altitudes[k];
   }
   const g = new T.BufferGeometry();
   g.setAttribute('position', new T.Float32BufferAttribute(verts, 3));
-  g.setAttribute('uv', new T.Float32BufferAttribute(uv, 2));
+  g.setAttribute('uv', new T.BufferAttribute(uv, 2));
   g.setAttribute('heightM', new T.Float32BufferAttribute(altitudes, 1));
-  g.setIndex(faces);
+  g.setIndex(new T.BufferAttribute(faces, 1));
   return { g, center };
 }
 
@@ -167,7 +189,9 @@ export class Terrain {
     }
   }
   update(eye, origin, inv, camera, axes, height, enabled, moved, now) {
+    let shifted = false, redraw = false;
     if (moved || enabled !== this.enabled) {
+      if (enabled !== this.enabled) this.dirty = true;
       this.enabled = enabled;
       const leaves = enabled ? visibleTiles(eye, axes, camera.projectionMatrix, height, this.splits) : [];
       const current = new Set(leaves.map(t => t.id));
@@ -175,6 +199,7 @@ export class Terrain {
       for (const [id, p] of this.patches) {
         if (current.has(id)) continue;
         if (p.mesh) {
+          if (p.mesh.visible) redraw = true;
           this.scene.remove(p.mesh);
           p.mesh.geometry.dispose();
           p.mesh.material.dispose();
@@ -195,10 +220,9 @@ export class Terrain {
       this.leaves = leaves;
       // Orbiting with the same tiles and local origin only moves the camera.
       // Existing meshes, uniforms and outstanding requests are still valid.
-      if (changed || !enabled || !this.origin?.equals(origin)) {
-        this.origin = enabled ? origin.clone() : null;
-        this.dirty = true;
-      }
+      if (changed) this.dirty = true;
+      shifted = enabled && !this.origin?.equals(origin);
+      if (shifted) this.origin = origin.clone();
     }
     for (const [index, service] of this.services.entries()) {
       if (!service.retry || now < service.retry) continue;
@@ -208,7 +232,17 @@ export class Terrain {
       }
       this.dirty = true;
     }
-    if (!this.dirty && !(this.deferred && now >= this.deferred)) return false;
+    const place = patch => {
+      const { mesh, center } = patch;
+      mesh.matrix.copy(inv).setPosition(center.clone().sub(origin).applyMatrix4(inv));
+      mesh.matrixWorldNeedsUpdate = true;
+    };
+    if (!this.dirty && !(this.deferred && now >= this.deferred)) {
+      // During replay the probe's local frame changes every frame. If the
+      // same tiles are visible, only their transforms need updating.
+      if (shifted) for (const patch of this.patches.values()) if (patch.mesh) place(patch);
+      return shifted;
+    }
     this.dirty = false;
     this.deferred = 0;
     const requests = new Map();
@@ -256,13 +290,17 @@ export class Terrain {
         if (fine.failed && t.z > 3) request(parent(t), false, priority + 0.2);
       }
       if (!sat) {
-        if (patch.mesh) patch.mesh.visible = false;
+        if (patch.mesh?.visible) {
+          patch.mesh.visible = false;
+          redraw = true;
+        }
         continue;
       }
       ready++;
       best = Math.max(best, sat.tile.z);
       if (dem) terrain++;
       if (!patch.mesh || patch.dem !== dem) {
+        redraw = true;
         const { g, center } = grid(t, dem);
         patch.center = center;
         patch.dem = dem;
@@ -280,11 +318,11 @@ export class Terrain {
         }
       }
       const mesh = patch.mesh;
+      if (!mesh.visible || mesh.material.uniforms.sat.value !== sat.value) redraw = true;
       mesh.visible = true;
       mesh.material.uniforms.sat.value = sat.value;
       mesh.material.uniforms.region.value.fromArray(region(t, sat.tile));
-      mesh.matrix.copy(inv).setPosition(patch.center.clone().sub(origin).applyMatrix4(inv));
-      mesh.matrixWorldNeedsUpdate = true;
+      place(patch);
     }
     // Pin everything being sampled or requested this frame at the end of
     // the map. Offscreen loads can finish and be reused on a quick return.
@@ -316,6 +354,8 @@ export class Terrain {
       : !ready ? (pending ? 'Requesting terrain…' : 'Terrain providers unavailable')
       : (pending ? 'Streaming' : 'Loaded') + ' · ' + ready + '/' + this.leaves.length + ' tiles · zoom ' + best
         + (terrain ? ' · elevation' : '');
-    return true;
+    // A retry deadline or a completed download for an offscreen tile can
+    // change the queue without changing a single pixel of the cached Earth.
+    return shifted || redraw;
   }
 }

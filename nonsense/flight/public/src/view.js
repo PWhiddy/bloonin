@@ -1,12 +1,12 @@
 import * as T from '../lib/three.module.js';
-import { Earth, normal, basis } from './earth.js?v=10';
-import { Rig, balloonCenter, fitRigCamera } from './rig.js?v=11';
-import { R, DEG, clamp, GAP_SECONDS } from './data.js?v=5';
+import { Earth, normal, basis } from './earth.js?v=11';
+import { Rig, balloonCenter, fitRigCamera } from './rig.js?v=12';
+import { R, DEG, clamp, GAP_SECONDS } from './data.js?v=6';
 const vec = (...a) => new T.Vector3(...a);
 const tween = (a, b, t) => a + (b - a) * t;
 const xyz = (p) => normal(p.lat, p.lon).multiplyScalar(R + p.alt);
 const spacing = { probe: 0.34, balloon: 2.02, rig: 19.6, globe: 22800000 };
-const photoRange = { probe: 3, balloon: 12, contraption: 105 };
+const forecastColor = online => online === false ? '#888e96' : '#eef0f3';
 const pose = {
   probe: [-0.52, 0.225],
   balloon: [0.03, -0.38],
@@ -57,6 +57,7 @@ export class View {
     this.canvas = canvas;
     this.ctx = overlay.getContext('2d');
     this.routeSegments = [];
+    this.contactPixels = [];
     this.pulse = document.getElementById('pulse');
     const renderer = (this.renderer = new T.WebGLRenderer({
       canvas,
@@ -66,7 +67,17 @@ export class View {
     renderer.autoClear = false;
     renderer.setClearColor(0x041121);
     this.camera = new T.PerspectiveCamera(43, 1, 0.001, 5e7);
-    this.earth = new Earth(invalidate);
+    // Decode the full-size maps off the first visible frame. A texture
+    // which arrives after unlock follows the usual render-on-load path.
+    const locked = () => canvas.closest('[inert]');
+    this.earth = new Earth(texture => {
+      if (texture?.isTexture && locked() && texture.image?.decode) {
+        texture.image.decode().then(() => {
+          if (locked()) renderer.initTexture(texture);
+        }).catch(console.warn);
+      }
+      invalidate();
+    });
     this.rig = new Rig(renderer, () => {
       this.earth.previous = null;
       ready();
@@ -83,7 +94,21 @@ export class View {
     this.motion = true;
     this.light = 'fix';
     this.resize();
-    this.select('probe', true);
+    this.select('route', true);
+    // Start shader compilation while the password prompt is up. No frame
+    // is submitted until unlock. Use the same tone mapping as each pass.
+    if (locked() && renderer.extensions.has('KHR_parallel_shader_compile')) {
+      renderer.compileAsync(this.earth.scene, this.camera).catch(console.warn);
+      this.rig.ready.then(() => {
+        if (!locked()) return;
+        renderer.toneMapping = T.ACESFilmicToneMapping;
+        try {
+          return renderer.compileAsync(this.rig.scene, this.camera);
+        } finally {
+          renderer.toneMapping = T.NoToneMapping;
+        }
+      }).catch(console.warn);
+    }
     window.addEventListener('resize', () => this.resize());
     canvas.addEventListener(
       'wheel',
@@ -158,14 +183,21 @@ export class View {
   }
   pathAt(x, y, touch = false) {
     const start = this.launchPixel;
-    if (start && Math.hypot(x - start.x, y - start.y) <= (touch ? 10 : 6)) return start;
+    const radius = touch ? 10 : 6;
+    if (start && Math.hypot(x - start.x, y - start.y) <= radius) return start;
+    for (const edge of this.contactPixels)
+      if (Math.hypot(x - edge.x, y - edge.y) <= radius) return edge;
     return closestPathPoint(this.routeSegments, x, y, touch ? 18 : 12);
   }
   photoAt(x, y) {
-    const part = this.mode === 'rig' ? 'contraption' : this.mode === 'balloon' ? 'balloon' : 'probe';
-    if (this.transition || this.cam.range >= photoRange[part]) return null;
-    return this.rig.hitsPhotoTarget(part, this.camera, 2 * x / this.w - 1, 1 - 2 * y / this.h, this.h)
-      ? part : null;
+    // Match the current framing and the part under the pointer. Wheel and
+    // pinch zoom leave the previous preset selected, even at a new scale.
+    const { range } = this.cam;
+    if (this.transition || range >= 50) return null;
+    const hit = part => this.rig.hitsPhotoTarget(part, this.camera, 2 * x / this.w - 1, 1 - 2 * y / this.h, this.h);
+    if (range >= 10) return hit('contraption') ? 'contraption' : null;
+    if (range < 3 && hit('probe')) return 'probe';
+    return hit('balloon') ? 'balloon' : null;
   }
   orbit(x, y) {
     this.transition = null;
@@ -259,14 +291,27 @@ export class View {
     if (pathChanged) {
       this.path = track.points;
       this.estimates = estimates;
-      const box = new T.Box3().setFromPoints(this.path.map(xyz));
-      for (const path of estimates) for (const point of path) box.expandByPoint(xyz(point));
+      // The geographic positions don't change as the camera moves. Reuse
+      // the coordinates computed for the bounding box for every HUD draw.
+      this.positions = new Map();
+      const box = new T.Box3();
+      const add = point => {
+        const position = xyz(point);
+        this.positions.set(point, position);
+        box.expandByPoint(position);
+      };
+      this.path.forEach(add);
+      for (const { points } of estimates) points.forEach(add);
       this.center = box.getCenter(vec());
       const span = box.getSize(vec()).length();
       const oldRange = this.fitRange;
       this.fitRange = Math.max(160, span * 1.94 * Math.max(1, 1.28 / this.camera.aspect));
       this.fitRange = Math.min(this.mobile && this.camera.aspect < 0.5 ? 32000000 : 27800000, this.fitRange);
-      if (this.mode === 'route' && this.fitRange !== oldRange) this.goal.range = this.fitRange;
+      if (this.mode === 'route' && this.fitRange !== oldRange) {
+        this.goal.range = this.fitRange;
+        // The initial preset is chosen before telemetry supplies a bounding box.
+        if (oldRange == null && !this.transition) c.range = this.fitRange;
+      }
     }
     if (this.transition) {
       const change = this.transition;
@@ -346,9 +391,11 @@ export class View {
   hud(p, inv, origin) {
     const { ctx: x, w, h, camera, cam } = this;
     this.routeSegments = [];
+    this.contactPixels = [];
     this.launchPixel = null;
     x.clearRect(0, 0, w, h);
-    if (cam.range < 22) this.pulse.hidden = true;
+    const showTrack = cam.range >= 22 && !(this.mode === 'rig' && this.w < 700 && cam.range < 50);
+    if (!showTrack && !this.pulse.hidden) this.pulse.hidden = true;
     if (cam.range < 3) return;
     const toPixel = (v, t) => {
       v.applyMatrix4(camera.matrixWorldInverse);
@@ -357,15 +404,18 @@ export class View {
       v.applyMatrix4(camera.projectionMatrix);
       return { x: w * (0.5 + 0.5 * v.x), y: h * (0.5 - 0.5 * v.y), depth, t };
     };
-    const onRig = (x, y, z) => toPixel(this.rig.pivot.localToWorld(vec(x, y, z)));
     if (cam.range > 3 && cam.range < 105) {
+      // The rig was just rendered. Use its final transform for the entire
+      // wire instead of updating the scene hierarchy at every vertex.
+      const wire = vec(), matrix = this.rig.pivot.matrixWorld;
       x.globalAlpha = clamp((cam.range - 3) * 0.4, 0, 0.65);
       x.strokeStyle = '#ffcc93';
       x.lineWidth = 1;
       x.beginPath();
       for (let j = -36; j <= 36; j++) {
         const f = j / 36,
-          v = onRig(0.025 * Math.sin(f * 11 + this.time * 0.6) * Math.sin(Math.PI * f), 4.528 * f, 0);
+          v = toPixel(wire.set(0.025 * Math.sin(f * 11 + this.time * 0.6) * Math.sin(Math.PI * f),
+            4.528 * f, 0).applyMatrix4(matrix));
         if (v) x.lineTo(v.x, v.y);
       }
       x.stroke();
@@ -373,16 +423,14 @@ export class View {
     }
     // On small screens the preset has to pull back past the usual route
     // threshold. Keep the position marker from covering the probe.
-    if (cam.range < 22 || (this.mode === 'rig' && this.w < 700 && cam.range < 50)) {
-      this.pulse.hidden = true;
-      return;
-    }
+    if (!showTrack) return;
     const alpha = clamp((cam.range - 22) / 22, 0, 1);
     const ec = camera.position.clone().add(vec(0, R + p.alt, 0));
+    const v = vec(), d = vec(), nearest = vec();
     const pos = (point) => {
-      const v = xyz(point).sub(origin).applyMatrix4(inv);
-      const d = v.clone().sub(camera.position);
-      const nearest = ec.clone().addScaledVector(d, clamp(-ec.dot(d) / d.lengthSq(), 0, 1));
+      v.copy(this.positions.get(point) || xyz(point)).sub(origin).applyMatrix4(inv);
+      d.copy(v).sub(camera.position);
+      nearest.copy(ec).addScaledVector(d, clamp(-ec.dot(d) / d.lengthSq(), 0, 1));
       if (nearest.length() < R - 1) return null;
       return toPixel(v, point.t);
     };
@@ -463,26 +511,34 @@ export class View {
         disk(node, 2.2, '#cdfefe');
       }
     if (this.estimates.length) {
-      const drift = (points, opacity, forecasted = false) => {
+      const drift = (points, opacity, color = null) => {
         if (points.length < 2) return;
         const line = new Path2D();
         let last = null;
         for (const sample of points) last = trace(line, last, pos(sample));
         x.globalAlpha = alpha * opacity;
-        if (forecasted) x.setLineDash([0.1, 7]);
-        x.lineWidth = forecasted ? 5.4 : 5;
-        x.strokeStyle = forecasted ? '#101820bd' : '#281708bb';
+        if (color) x.setLineDash([0.1, 7]);
+        x.lineWidth = color ? 5.4 : 5;
+        x.strokeStyle = color ? '#101820bd' : '#281708bb';
         x.stroke(line);
-        x.lineWidth = forecasted ? 3.2 : 2.8;
-        x.strokeStyle = forecasted ? '#c4c8ce' : '#ffbc62';
+        x.lineWidth = color ? 3.2 : 2.8;
+        x.strokeStyle = color || '#ffbc62';
         x.stroke(line);
-        if (forecasted) x.setLineDash([]);
+        if (color) x.setLineDash([]);
       };
-      for (const segment of this.estimates) {
+      for (const { points: segment, online } of this.estimates) {
         const first = segment[0], last = segment.at(-1);
         if (last.forecasted) {
-          // A single stroke keeps the dots anchored as the replay cursor moves.
-          drift(segment, 1, true);
+          // The first run starts at the present. Each subsequent run
+          // starts on a predicted radio transition, never a received fix.
+          const color = forecastColor(online);
+          drift(segment, 1, color);
+          const edge = first.forecasted && pos(first);
+          if (edge) {
+            this.contactPixels.push(edge);
+            disk(edge, 6, '#132430');
+            disk(edge, 4, color);
+          }
           continue;
         }
         if (p.t >= last.t) drift(segment, 1);

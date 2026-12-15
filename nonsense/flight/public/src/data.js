@@ -30,7 +30,7 @@ function payload(loc) {
 
 // Mirror wspr_decode.decode_reports. Never pair by arrival order, infer missing
 // values from a previous snapshot or use the message's reported TX centroid.
-export function decodeReports({ families, slot }, frames) {
+export function decodeReports({ families, slot }, frames, onContact) {
   let lastHeard = null;
   const bySign = new Map(),
     groups = new Map();
@@ -42,7 +42,10 @@ export function decodeReports({ families, slot }, frames) {
       x = payload(loc);
     if (!def || time % slot || !Number.isFinite(x) || x > def.max) continue;
     // A valid transmission establishes contact even before a full fix arrives.
-    if (n > 0 && time > lastHeard) lastHeard = time;
+    if (n > 0) {
+      if (time > lastHeard) lastHeard = time;
+      onContact?.(def.variant, time);
+    }
     const start = time - def.index * slot,
       id = def.variant + start;
     if (!groups.has(id))
@@ -200,10 +203,25 @@ export async function query(config, start, end) {
   return json.data.map((r) => [Number(r.t), r.tx_sign, r.tx_loc, Number(r.n)]);
 }
 
+// Forecast only the current flight. Keep partial transmissions for timing
+// its radio windows, without turning them into position fixes.
+export function flightReports(config, frames) {
+  const contacts = new Map();
+  const { fixes, lastHeard } = decodeReports(config, frames, (variant, t) => {
+    if (!contacts.has(variant)) contacts.set(variant, new Set());
+    contacts.get(variant).add(t);
+  });
+  const flights = tracks(withLaunch(fixes));
+  const current = flights[0];
+  if (current) current.contacts = [...(contacts.get(current.variant) || [])]
+    .filter(t => t >= current.points[0].t).sort((a, b) => a - b);
+  return { flights, lastHeard };
+}
+
 export async function liveFeed(update, status) {
   const deliver = (config, frames) => {
-    const { fixes, lastHeard } = decodeReports(config, frames);
-    update(tracks(withLaunch(fixes)), lastHeard);
+    const { flights, lastHeard } = flightReports(config, frames);
+    update(flights, lastHeard);
   };
   const history = async () => {
     const res = await fetch('./history.json', { cache: 'no-store' });

@@ -1,12 +1,12 @@
 # Bloonin flight tracker
 
-This local WebGL 2 viewer follows the V1 balloon. Drag to orbit, scroll or pinch to zoom, or use the named camera views. **Route** fits the entire track. Mint connects reported positions. Amber fills gaps and estimates drift from the last fix to the present. Gray dots trace the next 48 hours of forecast drift. The viewer shows altitude in feet, ground speed in mph and distance in miles.
+This local WebGL 2 viewer follows the V1 balloon. After the password prompt, the viewer opens in **Route** with the entire track in view. Drag to orbit, scroll or pinch to zoom, or use the named camera views. Mint **Online** sections connect reported positions. Amber **Offline** sections fill gaps and estimate drift from the last fix to the present. Gray dots trace the next 48 hours of forecast drift. The viewer shows altitude in feet, ground speed in mph and distance in miles.
 
 Hover over any visible section of the route to see its UTC time, location, coordinates, altitude, speed and distance. A thin white line marks that time on the timeline. Click or tap the route to pause playback and move smoothly along the flight to that time. Dragging still orbits the camera.
 
 On touchscreens, hold a point on the route to see its details without changing the playback time. Tap the model for a photo. Tap elsewhere to dismiss either preview.
 
-Hover over the model in **Probe**, **Balloon** or **Contraption** view to see the corresponding photograph. In **Contraption** view either wire also works. The launch photo appears when you hover over the start marker or move the slider to the beginning of the December flight. The four WebP files in `public/photos/` come from `IMG_1647.HEIC`, `IMG_2088.HEIC`, `Frame-13-12-2026-11-34-37.jpeg` and `Frame-13-12-2026-11-32-21.jpeg`, respectively.
+Hover over the probe or balloon at close range to see its photograph. Zoom out to see the whole assembly and hover over the model or either wire for the **Contraption** photo. This works with manual zoom and the camera presets. The launch photo appears when you hover over the start marker or move the slider to the beginning of the December flight. The four WebP files in `public/photos/` come from `IMG_1647.HEIC`, `IMG_2088.HEIC`, `Frame-13-12-2026-11-34-37.jpeg` and `Frame-13-12-2026-11-32-21.jpeg`, respectively.
 
 The December 13, 2026 flight starts at the supplied launch position (40.694462, −73.963566) at 08:10 EST (13:10 UTC), 30 m above sea level. This point sets the distance origin and leaves the radio history and reception status unchanged. The first complete WSPR fix is at 15:30 UTC.
 
@@ -22,6 +22,8 @@ python -m http.server 8765 --bind 127.0.0.1 --directory nonsense/flight/public
 
 Open [127.0.0.1:8765](http://127.0.0.1:8765/) in a WebGL 2 browser. Press **Ctrl+C** in the terminal to stop the server. The command serves only `nonsense/flight/public` on this computer. All libraries, fonts and models are included.
 
+The password prompt is a reminder to keep the link private. The browser checks the password locally on each page load. The viewer can load data, decode textures and prepare shaders while the prompt is visible. The files remain publicly accessible wherever the static site is hosted.
+
 The browser reads reports from WSPR Live, winds from Open-Meteo, imagery from Esri and elevation from AWS. [Offline replay](http://127.0.0.1:8765/?offline) uses the saved flight and a basic globe with coastlines, stars and location names. Offline mode makes no external requests. It uses saved wind samples for matching historical gaps and disables terrain streaming and live projection.
 
 ## Wind estimates
@@ -29,6 +31,10 @@ The browser reads reports from WSPR Live, winds from Open-Meteo, imagery from Es
 The replay slider extends through the end of the forecast. Click the white marker to jump to the last report, or scrub and play through the amber estimates and the gray **Forecasted** section. Live tracking stays at the current estimate, where the gray dots begin.
 
 **Show fix** returns to the last complete report. **Go live** resumes following the estimate. **Last heard** shows the age of the latest valid WSPR message, even while replaying an earlier time. Hover over it to see the UTC timestamp and data source. The probe is **online** for 30 minutes after each message, then **offline**. A single message updates this status. A new position still requires all four frames.
+
+Light gray dots predict **online** periods and darker gray dots predict **offline** periods. Hover over a circle for the predicted change time or click it to jump there. View settings shows the current solar elevation cutoff and observation count.
+
+The viewer averages the Sun’s elevation above the local horizontal at observed morning starts and evening stops on this flight. It uses the first or last valid transmission bordering more than an hour of silence, including partial messages. Each boundary counts once. Isolated messages and the launch point are excluded. The viewer estimates the position at each transmission time along the reconstructed route. It then finds where the forecast path crosses that average angle. With no usable observations, the forecast stays a single shade of gray. Radio reception also depends on propagation and receiver coverage, so these times are estimates.
 
 The browser requests [Open-Meteo pressure-level winds](https://open-meteo.com/en/docs) at positions rounded to 0.01° along the estimated route. It interpolates east and north wind components in time and between geopotential heights around the balloon's altitude. It samples winds along the route at intervals of up to one hour and integrates in steps of at most ten minutes. Estimates stay in the tab and never enter the recorded telemetry.
 

@@ -1,6 +1,6 @@
 import * as THREE from '../lib/three.module.js';
-import { R, DEG, clamp, GAP_SECONDS, sample } from './data.js?v=4';
-import { Terrain } from './terrain.js?v=4';
+import { R, DEG, clamp, GAP_SECONDS, sample } from './data.js?v=6';
+import { Terrain } from './terrain.js?v=5';
 const { Vector3, Matrix4 } = THREE;
 export const normal = (lat, lon) =>
   new Vector3(
@@ -30,27 +30,78 @@ export function ephemeris(seconds) {
 // same solar direction and Earth radius as the sky, including the dip of
 // the horizon at altitude. Leave unobserved breaks in the track alone.
 export function solarEvents(points) {
-  const daylight = p => {
+  return crossings(points, p => {
     const ratio = R / (R + Math.max(0, p.alt));
     return normal(p.lat, p.lon).dot(ephemeris(p.t).sun) >= -Math.sqrt(1 - ratio * ratio);
-  };
+  }).map(({ t, above }) => ({ t, type: above ? 'sunrise' : 'sunset' }));
+}
+
+// Elevation above local horizontal, in degrees. The panels depend on
+// incident light, while geometric sunrise also depends on horizon dip.
+export function sunAngle(p) {
+  return Math.asin(clamp(normal(p.lat, p.lon).dot(ephemeris(p.t).sun), -1, 1)) / DEG;
+}
+
+// Count each morning start and evening stop once, regardless of how many
+// receivers heard it. Ignore short dropouts, isolated spots, and the launch
+// location itself. Never interpret the end of a live burst as a shutdown
+// until the feed has covered an hour of silence.
+export function contactCutoff(path, contacts, through) {
+  const angles = [];
+  for (const [i, t] of contacts.entries()) {
+    if (t > through) break;
+    const start = t - (contacts[i - 1] ?? path[0].t) > GAP_SECONDS;
+    const stop = Math.min(contacts[i + 1] ?? through, through) - t > GAP_SECONDS;
+    if (start === stop) continue;
+    const p = sample(path, t);
+    if (p.gap || p.launch || p.forecasted || p.alt < 100 || p.t !== t) continue;
+    const angle = sunAngle(p);
+    const rising = sunAngle({ ...p, t: t + 60 }) > angle;
+    if (rising === start) angles.push(angle);
+  }
+  const count = angles.length;
+  return { count, angle: count ? angles.reduce((sum, x) => sum + x, 0) / count : null };
+}
+
+// Split only the drawn path. The replay retains the original wind samples.
+// Adjacent runs share the exact crossing so they touch at every zoom level.
+export function forecastWindows(path, angle) {
+  if (!path?.length) return [];
+  if (angle == null) return [{ points: path, online: null }];
+  const above = p => sunAngle(p) >= angle;
+  const runs = [];
+  let first = path[0], online = above(first);
+  for (const edge of crossings(path, above)) {
+    if (edge.t >= path.at(-1).t) break;
+    if (edge.t > first.t) {
+      const last = sample(path, edge.t);
+      runs.push({ online, points: [first, ...path.filter(p => first.t < p.t && p.t < edge.t), last] });
+      first = last;
+    }
+    online = edge.above;
+  }
+  runs.push({ online, points: [first, ...path.filter(p => p.t > first.t)] });
+  return runs;
+}
+
+function crossings(points, above) {
   const events = [];
   for (let i = 1; i < points.length; i++) {
     const a = points[i - 1], b = points[i];
     if (b.t - a.t > GAP_SECONDS) continue;
     const pair = [a, b];
-    let left = a.t, lit = daylight(a);
+    let left = a.t, lit = above(a);
     while (left < b.t) {
       const right = Math.min(b.t, left + 300);
-      const next = daylight(sample(pair, right));
+      const next = above(sample(pair, right));
       if (lit !== next) {
         let lo = left, hi = right;
         while (hi - lo > 0.5) {
           const mid = (lo + hi) / 2;
-          if (daylight(sample(pair, mid)) === lit) lo = mid;
+          if (above(sample(pair, mid)) === lit) lo = mid;
           else hi = mid;
         }
-        events.push({ t: Math.round((lo + hi) / 2), type: next ? 'sunrise' : 'sunset' });
+        events.push({ t: Math.round((lo + hi) / 2), above: next });
       }
       left = right;
       lit = next;

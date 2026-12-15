@@ -112,6 +112,9 @@ export class Rig {
         // The clear envelope uses its physical sphere, excluding the long wires.
         scene.updateMatrixWorld(true);
         scene.traverse(group => {
+          // The GLB is rigid. Only its parent pivot and the wire shader
+          // animate. Keep the loaded local transforms for all child meshes.
+          group.matrixAutoUpdate = false;
           const probe = group.name.startsWith('Probe');
           if (!probe && !group.name.startsWith('Envelope')) return;
           group.traverse(part => {
@@ -192,7 +195,7 @@ export class Rig {
       'YXZ',
     );
     this.pivot.position.set(0.005 * s(0.5 * t), 0.005 * s(0.72 * t + 0.3), 0.003 * s(0.34 * t));
-    this.pivot.updateMatrixWorld();
+    // fitRigCamera updates the pivot, then the renderer updates its children.
     const elevation = dir.y + Math.sqrt((2 * alt) / 6371008);
     const daylight = clamp((elevation + 0.12) * 5, 0, 1);
     this.sun.position.copy(dir);

@@ -24,6 +24,34 @@ function image() {
   return new Texture({ closed: false, close() { this.closed = true; } });
 }
 
+test('replay moves the same terrain patches without rebuilding the request queue', () => {
+  const terrain = new Terrain(new Scene(), {}, '');
+  const dem = { max: 0, meters: new Float32Array(256 * 256) };
+  terrain.load = r => {
+    r.value = r.dem ? dem : image();
+    terrain.dirty = true;
+  };
+  const args = view();
+  for (const now of [0, 200, 201, 500]) terrain.update(...args, true, now);
+  const patches = [...terrain.patches.values()];
+  assert.ok(patches.length > 1);
+  const { mesh } = patches[0];
+  const peer = patches.slice(1).find(p => p.mesh.geometry.index.count === mesh.geometry.index.count);
+  assert.equal(mesh.geometry.index.array, peer.mesh.geometry.index.array);
+  assert.equal(mesh.geometry.attributes.uv.array, peer.mesh.geometry.attributes.uv.array);
+  assert.notEqual(mesh.geometry.attributes.position.array, peer.mesh.geometry.attributes.position.array);
+  const matrix = mesh.matrix.clone();
+  const origin = args[1].clone();
+  origin.z += 100;
+  args[1] = origin;
+  terrain.resources.set = () => assert.fail('rebuilt queue for unchanged tiles');
+  assert.ok(terrain.update(...args, true, 501));
+  assert.ok(!matrix.equals(mesh.matrix));
+  const center = patches[0].center.clone().sub(origin).applyMatrix4(args[2]);
+  assert.ok(mesh.matrix.equals(args[2].clone().setPosition(center)));
+  assert.equal(terrain.update(...args, false, 502), false);
+});
+
 test('a camera nudge and return keep every patch covered without new network responses', () => {
   const terrain = new Terrain(new Scene(), {}, '');
   const dem = { max: 0, meters: new Float32Array(256 * 256) };
@@ -74,10 +102,15 @@ test('a loaded parent supplies imagery and heights until the next detail level a
   const sharp = image();
   terrain.resources.get('sat:' + t.id).value = sharp;
   terrain.dirty = true;
-  terrain.update(...view(), false, 2);
+  assert.equal(terrain.update(...view(), false, 2), true);
   assert.equal(uniforms.sat.value, sharp);
   assert.deepEqual(uniforms.region.value.toArray(), [0, 0, 1]);
   assert.equal(borrowed.image.closed, false);
+  // Finishing a previous camera angle's download must not force a redraw.
+  terrain.resources.set('offscreen', { value: image() });
+  terrain.dirty = true;
+  assert.equal(terrain.update(...view(), false, 3), false);
+  assert.equal(terrain.update(null, null, null, null, null, 0, false, false, 4), true);
 });
 
 test('recent tiles stay in the page, evict oldest first and release on streaming off', () => {

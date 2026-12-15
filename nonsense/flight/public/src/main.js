@@ -1,7 +1,7 @@
 import { MathUtils } from '../lib/three.module.js';
-import { liveFeed, replayPoints, sample, geography, clamp, GAP_SECONDS } from './data.js?v=5';
-import { View } from './view.js?v=12';
-import { solarEvents } from './earth.js?v=10';
+import { liveFeed, replayPoints, sample, geography, clamp, GAP_SECONDS } from './data.js?v=6';
+import { View } from './view.js?v=13';
+import { solarEvents, contactCutoff, forecastWindows } from './earth.js?v=11';
 import { icon } from './icons.js?v=8';
 import { maxAge, project, forecastPath } from './wind.js?v=4';
 import { flightGaps, initialPath, reconstruct } from './gaps.js?v=4';
@@ -24,21 +24,22 @@ let first, lastFix, end, replay, peak;
 let routeSeek = null, lastHeard, receptionTimer;
 let projection = null, outlook = null, weatherRequest, weatherKey, nextWeather = 0, retryOutlook = 0;
 let gaps = [], estimates = [], gapRequest, gapKey, retryGaps = 0;
+let windows = [];
 const gapCache = new Map();
 const savedWinds = fetch('./winds.json', { cache: 'no-store' })
   .then(r => r.ok ? r.json() : null)
   .then(data => data?.intervals ?? {})
   .catch(() => ({}));
 const utc = (t) => new Date(t * 1000).toISOString().slice(11, 19);
-const day = (t, year = false) =>
-  new Date(t * 1000).toLocaleDateString('en-GB', {
-    day: 'numeric',
-    month: 'short',
-    year: year ? 'numeric' : undefined,
-    timeZone: 'UTC',
-  });
-const num = (v, n = 0) =>
-  v == null ? '—' : v.toLocaleString('en-US', { minimumFractionDigits: n, maximumFractionDigits: n });
+// Reuse locale formatters across playback frames and pointer movements.
+const dates = [undefined, 'numeric'].map(year => new Intl.DateTimeFormat('en-GB', {
+  day: 'numeric', month: 'short', year, timeZone: 'UTC',
+}));
+const day = (t, year = false) => dates[Number(year)].format(t * 1000);
+const numbers = [0, 1].map(n => new Intl.NumberFormat('en-US', {
+  minimumFractionDigits: n, maximumFractionDigits: n,
+}));
+const num = (v, n = 0) => v == null ? '—' : numbers[n].format(v);
 // Convert only for display. The globe and weather integrations use SI units.
 const feet = meters => num(Math.round(meters / 0.3048));
 const miles = km => num(km == null ? null : km / 1.609344, 1);
@@ -140,9 +141,27 @@ function positionTick(tick, p) {
 function timeline(cursor) {
   replay = replayPoints(track.points, projection, gaps, outlook);
   const past = projection ? [...gaps, projection] : gaps;
-  estimates = outlook ? [...past, outlook] : past;
+  windows = [];
+  el('cutoff').hidden = !outlook;
+  if (outlook) {
+    const contacts = track.contacts;
+    const through = Math.min(outlook[0].t, Math.max(checked || 0, contacts.at(-1) || 0));
+    // Hiding the amber gap paths shouldn't change the observed angles.
+    // Reuse available positions without requesting any disabled weather.
+    const history = el('fill-gaps').checked ? replay : replayPoints(track.points, projection,
+      flightGaps(track.points).map(g => gapCache.get(g.key) ?? initialPath(g, archive)));
+    const { angle, count } = contactCutoff(history, contacts, through);
+    windows = forecastWindows(outlook, angle);
+    txt('cutoff', angle == null ? 'Waiting for a radio contact boundary to estimate the Sun angle.' :
+      'Forecast online above ' + angle.toFixed(1) + '° solar elevation, averaged from ' + count +
+      (count === 1 ? ' observed start or stop.' : ' observed starts and stops.') +
+      ' Circles mark predicted changes. Reception can vary.');
+  }
+  estimates = [...past.map(points => ({ points })), ...windows];
+  const calibrated = windows[0]?.online != null;
   el('forecast-key').hidden = !outlook;
-  txt('estimate-key', gaps.some(path => path[1].provisional) ? 'Estimated' : 'Wind estimate');
+  el('forecast-off-key').hidden = !calibrated;
+  txt('forecast-key', calibrated ? 'Forecast online' : 'Forecasted');
   end = replay.at(-1).t;
   const span = Math.max(1, end - first);
   const split = (lastFix - first) / span;
@@ -175,12 +194,13 @@ function timeline(cursor) {
   el('profile').setAttribute('d', reported.map(area).join(''));
   el('estimate-line').setAttribute('d', past.map(path).join(''));
   el('estimate-area').setAttribute('d', past.map(area).join(''));
-  el('forecast-line').setAttribute('d', outlook ? path(outlook) : '');
+  el('forecast-line').setAttribute('d', windows.filter(w => w.online !== false).map(w => path(w.points)).join(''));
+  el('forecast-off-line').setAttribute('d', windows.filter(w => w.online === false).map(w => path(w.points)).join(''));
   el('forecast-area').setAttribute('d', outlook ? area(outlook) : '');
   const sections = [
     ...reported.map(run => [run, 'var(--mint)']),
     ...past.map(run => [run, 'var(--amber)']),
-    ...(outlook ? [[outlook, 'var(--forecast)']] : []),
+    ...windows.map(w => [w.points, w.online === false ? 'var(--forecast-off)' : 'var(--forecast)']),
   ].sort(([a], [b]) => a[0].t - b[0].t);
   const stops = sections.map(([run, color]) => {
     const start = x(run[0]) / 10 + '%', end = x(run.at(-1)) / 10 + '%';
@@ -267,6 +287,17 @@ document.addEventListener('visibilitychange', () => {
 setInterval(updateGaps, 60000);
 setInterval(updateWind, 15000);
 
+// These describe the selected route time. Last heard always uses real radio
+// traffic and the wall clock, including while replaying a forecast.
+function routeStatus(p) {
+  if (p.forecasted) {
+    const run = windows.findLast(w => p.t >= w.points[0].t);
+    return run?.online == null ? 'Forecasted' : 'Forecasted · ' + (run.online ? 'Online' : 'Offline');
+  }
+  if (p.gap) return 'Offline';
+  if (p.launch) return 'Launch';
+  return p.projected ? 'Offline' : 'Online';
+}
 function showReadings(p, prefix = '') {
   const { lat, lon, alt, speed, km, projected, reconstructed } = p;
   const place = el(prefix + 'place');
@@ -275,13 +306,11 @@ function showReadings(p, prefix = '') {
     txt(prefix + 'place', lookup(lat, lon));
     place.dataset.key = key;
   }
-  const atLaunch = !!p.launch && !p.gap;
   const source = el(prefix + 'estimate');
-  source.hidden = !projected && !atLaunch;
-  source.classList.toggle('launch', atLaunch);
+  source.hidden = false;
+  source.classList.toggle('online', !projected && !p.gap);
   source.classList.toggle('forecasted', !!p.forecasted);
-  txt(prefix + 'estimate', atLaunch ? 'Launch' : p.forecasted ? 'Forecasted' :
-    p.provisional ? 'Interpolated · no wind data' : reconstructed ? 'Historical winds' : 'Wind estimate');
+  txt(prefix + 'estimate', routeStatus(p) + (p.provisional ? ' · Interpolated' : ''));
   txt(prefix + 'alt-label', reconstructed ? 'Est. altitude' : projected ? 'Last altitude' : 'Altitude');
   txt(prefix + 'speed-label', projected ? 'Est. speed' : 'Ground speed');
   txt(prefix + 'distance-label', projected ? 'Est. distance' : 'Distance');
@@ -304,7 +333,7 @@ function seek(when) {
   txt('clock', utc(point.t) + ' UTC');
   txt('stamp', day(point.t, true));
   el('slider').setAttribute('aria-valuetext', day(t, true) + ' ' + utc(t) + ' UTC, ' + feet(point.alt) + ' ft' +
-    (point.forecasted ? ', forecasted' : point.provisional ? ', interpolated' : estimated ? ', wind estimate' : ''));
+    ', ' + routeStatus(point));
   updateStatus();
   requestFrame();
 }
@@ -433,9 +462,7 @@ function updateReception() {
 function updateStatus() {
   if (!point) return;
   const age = Date.now() / 1000 - tracks[0].points.at(-1).t;
-  txt('age', point.forecasted ? 'Forecasted' : point.provisional ? 'Interpolated' :
-    point.reconstructed ? 'Gap estimate' : point.projected ? 'Wind estimate' :
-    point.gap ? 'Signal gap' : point.launch ? 'Launch' : point.interpolated ? 'Interpolated' : 'Recorded fix');
+  txt('age', point.forecasted ? 'Forecasted' : routeStatus(point));
   el('live').setAttribute('aria-pressed', follow);
   const showFix = follow && point.projected;
   el('live').title = showFix ? 'Return to the last reported fix' : 'Follow the latest position';
@@ -539,8 +566,7 @@ el('slider').onpointermove = (e) => {
     s = first + f * (end - first);
   const hovered = sample(replay, s);
   showTimeHint(f, (day(first) === day(end) ? '' : day(s) + ' · ') + utc(s).slice(0, 5) +
-    ' · ' + feet(hovered.alt) + ' ft' + (hovered.forecasted ? ' · Forecasted' :
-      hovered.provisional ? ' · Interpolated' : hovered.projected ? ' · Est.' : ''), hovered);
+    ' · ' + feet(hovered.alt) + ' ft · ' + routeStatus(hovered), hovered);
 };
 el('slider').onpointerleave = () => (el('hover').hidden = true);
 el('fix-mark').onclick = () => scrubTo(lastFix);
@@ -565,6 +591,7 @@ el('options').onclick = () => settings(el('preferences').hidden);
 el('close').onclick = () => settings(false);
 el('space').addEventListener('pointerdown', () => settings(false));
 document.addEventListener('keydown', (e) => {
+  if (el('stage').hasAttribute('inert')) return;
   if (e.key === 'Escape') settings(false);
   if (e.code === 'Space' && ['BODY', 'CANVAS'].includes(e.target.tagName) && track) {
     e.preventDefault();
@@ -591,12 +618,16 @@ el('idle-rate').onchange = requestFrame;
 
 // Coalesce input and async completions. A fixed camera with no moving rig
 // needs no animation loop. Lighting and tile deadlines can wake it directly.
-let scheduled = null, timer, rendering = false, previous, previousYaw, windDue;
+let scheduled = null, timer, rendering = false, previous, previousYaw, windDue, idleDeadline;
 function requestFrame() {
-  if (document.hidden || rendering || scheduled !== null) return;
+  // Input and new data always take precedence over the idle timer.
+  idleDeadline = undefined;
+  if (document.hidden || rendering || scheduled !== null || el('stage').hasAttribute('inert')) return;
   clearTimeout(timer);
   scheduled = requestAnimationFrame(render);
 }
+// Data and asset loading may already be complete by the time the form closes.
+el('stage').addEventListener('unlock', requestFrame, { once: true });
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) return requestFrame();
   clearTimeout(timer);
@@ -624,12 +655,21 @@ function scheduleNext(now, cam) {
   } else {
     previous = windDue = undefined;
   }
-  if (Number.isFinite(wake)) timer = setTimeout(requestFrame, Math.max(0, wake - performance.now()));
+  if (Number.isFinite(wake)) timer = setTimeout(() => {
+    requestFrame();
+    if (wind && wake === windDue - 5) idleDeadline = windDue;
+  }, Math.max(0, wake - performance.now()));
 }
 
 function render(now) {
   scheduled = null;
   if (document.hidden || !view || !point) return;
+  // A timeout can land just before a refresh with an earlier rAF timestamp.
+  // Wait for the intended wind tick instead of rendering a duplicate frame.
+  if (idleDeadline != null && now + 1 < idleDeadline) {
+    scheduled = requestAnimationFrame(render);
+    return;
+  }
   rendering = true;
   const dt = previous == null ? 1 / 60 : Math.min(0.12, (now - previous) / 1000);
   previous = now;
