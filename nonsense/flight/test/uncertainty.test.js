@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { R, distance } from '../public/src/data.js';
+import { R, distance, replayPoints } from '../public/src/data.js';
 import { advance } from '../public/src/wind.js';
 import { envelope, propagate, uncertainty } from '../public/src/uncertainty.js';
 
@@ -34,6 +34,38 @@ test('coherent winds give a widening band and a rounded end across the date line
   assert.ok(Math.abs(metres(end, nose) - 8 * hour) < 1);
   assert.ok(Math.abs(metres(end, tip[0]) - 3 * hour) < 1);
   assert.ok(tip.every(p => p.alt === start.alt && p.t === end.t && Number.isFinite(p.lat)));
+});
+
+test('spread starts at the last fix and carries through the present without a reset', () => {
+  const drift = route(2), now = drift.at(-1);
+  const outlook = [now, ...route(50).slice(drift.length).map(p => ({ ...p, forecasted: true }))];
+  const path = replayPoints(drift, outlook);
+  const fields = [field(0), field(50)];
+  const band = envelope(path, propagate(path, fields));
+  const present = drift.length - 1;
+  const width = i => metres(band.left[i], band.right[i]);
+  assert.equal(band.left[0].t, start.t);
+  assert.equal(width(0), 0);
+  assert.ok(width(1) > 0);
+  assert.equal(band.left.filter(p => p.t === now.t).length, 1);
+  assert.ok(width(present - 1) < width(present) && width(present) < width(present + 1));
+  assert.equal(band.tip[0].t, now.t + 48 * hour);
+
+  // An unavailable forecast still leaves a full estimate from the fix to now.
+  const offline = replayPoints(drift, null);
+  const past = envelope(offline, propagate(offline, fields));
+  assert.deepEqual(past.left, band.left.slice(0, drift.length));
+  assert.equal(past.tip[0].t, now.t);
+});
+
+test('a short final offline step does not fold the outlines back at the forecast join', () => {
+  const path = route(2), last = path.at(-1);
+  const now = advance(last, { east: 25, north: 0 }, 1);
+  path.push(now, advance(now, { east: 25, north: 2 }, 600));
+  const band = envelope(path, propagate(path, [field(0), field(3)]));
+  for (const side of [band.left, band.right]) {
+    assert.ok(metres(side.at(-3), side.at(-2)) < 100);
+  }
 });
 
 test('opposing winds can reconverge and local wind shear can increase dispersion', () => {
@@ -93,8 +125,12 @@ test('48-hour weather requests preserve complete members, reuse nearby winds and
   const later = dt => path.map(p => ({ ...p, t: p.t + dt }));
   const next = await uncertainty(later(60), signal);
   assert.equal(next.left[0].t, start.t + 60);
+  const newFix = await uncertainty(path.slice(1), signal);
+  assert.equal(metres(newFix.left[0], path[1]), 0);
+  assert.equal(metres(newFix.right[0], path[1]), 0);
   assert.equal(calls, 6);
   await assert.rejects(uncertainty(path, AbortSignal.abort()), { name: 'AbortError' });
   unavailable = true;
-  await assert.rejects(uncertainty(later(1800), signal), /503/);
+  // Only the end advances when there has been no new fix for half an hour.
+  await assert.rejects(uncertainty(route(48.5), signal), /503/);
 });

@@ -1,4 +1,4 @@
-// Propagate coherent ECMWF wind perturbations around the displayed forecast.
+// Propagate ECMWF wind perturbations from the last fix through the forecast.
 // Distances here are metres in the moving balloon's east/north tangent plane.
 import { DEG, R, clamp, sample, distance } from './data.js?v=6';
 import { advance, windAt, windProfiles, pressureLevels } from './wind.js?v=5';
@@ -158,8 +158,10 @@ export function envelope(path, tracks) {
   const left = [], right = [], tip = [];
   let ahead = [1, 0];
   for (const [i, p] of path.entries()) {
-    const before = offset(p, path[Math.max(0, i - 1)]);
-    const after = offset(p, path[Math.min(path.length - 1, i + 1)]);
+    // A partial step at the present can be just seconds long. Measure the
+    // heading over ten minutes on each side so the edges turn smoothly.
+    const before = offset(p, sample(path, p.t - 600));
+    const after = offset(p, sample(path, p.t + 600));
     const dx = after[0] - before[0], dy = after[1] - before[1];
     const speed = Math.hypot(dx, dy);
     if (speed) ahead = [dx / speed, dy / speed];
@@ -184,10 +186,10 @@ export function envelope(path, tracks) {
 let cache;
 export async function uncertainty(path, signal) {
   signal.throwIfAborted();
-  const start = path[0];
-  // The live clock advances every minute. Reuse only nearby, recent fields
-  // along the same route. Offsets are recomputed from the new origin.
-  if (!cache || start.t < cache.stations[0].t || start.t - cache.stations[0].t >= 1800 ||
+  const start = path[0], end = path.at(-1);
+  // The last fix can stay unchanged for hours. The end advances with the
+  // live clock even while offline. Always recompute offsets from the fix.
+  if (!cache || start.t < cache.stations[0].t || Math.abs(end.t - cache.stations.at(-1).t) >= 1800 ||
       cache.stations.some(p => Math.abs(p.alt - start.alt) > 75 ||
         distance(p, sample(path, p.t)) > 60000)) {
     const result = await weather(path, signal);

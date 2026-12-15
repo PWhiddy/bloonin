@@ -216,9 +216,9 @@ function timeline(cursor) {
 let band = null, worker, job = 0;
 function showSpread(result) {
   band = result || null;
-  txt('spread', band ? 'The outlines show how winds vary across ' + band.members +
-    ' ECMWF forecasts. At each time step the viewer fits an ellipse around 90% of the simulated positions. The balloon may fly outside these bounds.' :
-    'Ensemble winds unavailable. Showing the forecast path alone.');
+  txt('spread', band ? 'The outlines start at the last GPS fix. At each time step an ellipse covers at least 90% of the positions ' +
+    'simulated with ' + band.members + ' ECMWF wind scenarios. The balloon may fly outside these bounds.' :
+    'Ensemble winds unavailable. Showing the estimated path without uncertainty bounds.');
   requestFrame();
 }
 function updateSpread(path) {
@@ -230,10 +230,11 @@ function updateSpread(path) {
     worker.postMessage({ id });
     return;
   }
-  if (!band) txt('spread', 'Calculating forecast uncertainty…');
+  if (band && band.left.at(-1).t > path.at(-1).t) band = null;
+  if (!band) txt('spread', 'Calculating wind uncertainty since the last report…');
   try {
     if (!worker) {
-      worker = new Worker(new URL('./uncertainty-worker.js?v=1', import.meta.url), { type: 'module' });
+      worker = new Worker(new URL('./uncertainty-worker.js?v=2', import.meta.url), { type: 'module' });
       worker.onmessage = ({ data }) => {
         if (data.id !== job) return;
         if (data.error) console.warn('Ensemble winds unavailable', data.error);
@@ -254,7 +255,7 @@ function updateSpread(path) {
 function clearWind() {
   weatherRequest?.abort();
   weatherRequest = null;
-  if (outlook) updateSpread(null);
+  if (projection) updateSpread(null);
   projection = outlook = null;
   nextWeather = retryOutlook = 0;
 }
@@ -311,7 +312,9 @@ async function updateWind() {
     if (weatherRequest === request) {
       weatherRequest = null;
       nextWeather = now + (projection ? 60 : 300);
-      updateSpread(outlook);
+      // Start at the last complete fix. Join the amber drift and dotted
+      // forecast at their shared present point without resetting the spread.
+      updateSpread(projection && replayPoints(projection, outlook));
       timeline(follow ? null : t);
     }
   }
