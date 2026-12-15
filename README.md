@@ -1,4 +1,6 @@
-### Bloonin
+## Bloonin
+
+##### Humans beware --- heaps of slop! my apologies. there is love in this project but you will not find much of it in the readme :/
 
 The firmware runs the WSPR beacon on complementary CLK0/CLK1 outputs, matching
 the Traquito Jetpack's two transmitter antenna pads. Both use 8 mA drive by
