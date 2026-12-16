@@ -28,8 +28,8 @@ let windows = [], partials = [];
 const gapCache = new Map();
 const savedWinds = fetch('./winds.json')
   .then(r => r.ok ? r.json() : null)
-  .then(data => data?.intervals ?? {})
-  .catch(() => ({}));
+  .catch(() => null);
+let savedTime;
 const utc = (t) => new Date(t * 1000).toISOString().slice(11, 19);
 // Reuse locale formatters across playback frames and pointer movements.
 const dates = [undefined, 'numeric'].map(year => new Intl.DateTimeFormat('en-GB', {
@@ -233,10 +233,10 @@ function showSpread(result, retryAt) {
 }
 function updateSpread(path) {
   el('spread').hidden = !path;
+  if (!path) band = null;
   if (!path && !worker) return;
   const id = ++job;
   if (!path) {
-    band = null;
     worker.postMessage({ id });
     return;
   }
@@ -274,6 +274,19 @@ function clearWind() {
 async function updateWind() {
   if (!track) return;
   const fix = track.points.at(-1);
+  // An exported offline replay can include the prediction as it stood then.
+  const anchor = snapshot?.projection?.[0];
+  if (savedTime && el('predict').checked && anchor?.t === fix.t &&
+      anchor.lat === fix.lat && anchor.lon === fix.lon && anchor.alt === fix.alt) {
+    if (projection === snapshot.projection) return;
+    projection = snapshot.projection;
+    outlook = snapshot.outlook;
+    txt('wind-status', 'Saved forecast from ' + day(savedTime, true) + ' ' + utc(savedTime) + ' UTC.');
+    el('spread').hidden = false;
+    showSpread(snapshot.band);
+    timeline(follow ? null : t);
+    return;
+  }
   const now = Math.floor(Date.now() / 1000);
   const disabled = connected === null || !el('predict').checked;
   const reason = disabled ? 'Wind estimates off' : track !== tracks[0] ? 'Estimates apply to the latest flight'
@@ -503,7 +516,7 @@ window.addEventListener('blur', clearPathHover);
 function updateReception() {
   if (lastHeard === undefined) return;
   clearTimeout(receptionTimer);
-  const age = lastHeard == null ? Infinity : Date.now() / 1000 - lastHeard;
+  const age = lastHeard == null ? Infinity : (savedTime ?? Date.now() / 1000) - lastHeard;
   const online = age >= 0 && age < 30 * 60;
   el('feed').classList.toggle('recent', age >= 0 && age < 60);
   txt('reception', online ? 'online' : 'offline');
@@ -523,7 +536,7 @@ function updateReception() {
     (connected === null ? 'Local data' : connected ? 'WSPR Live' : 'Using saved reports');
   txt('heard-at', 'Last heard ' + el('connection').title);
   // Wake at the next whole minute since contact, including the 30-minute cutoff.
-  receptionTimer = setTimeout(updateReception, Math.ceil((60 - age % 60) * 1000));
+  if (!savedTime) receptionTimer = setTimeout(updateReception, Math.ceil((60 - age % 60) * 1000));
   updateStatus();
 }
 function updateStatus() {
@@ -798,18 +811,19 @@ geography()
     txt('place', 'Location unavailable');
     txt('path-place', 'Location unavailable');
   });
-const archive = await savedWinds;
+const { intervals: archive = {}, snapshot } = await savedWinds ?? {};
 liveFeed(receive, (ok, when) => {
   connected = ok;
   if (ok === null) {
     el('detail').checked = false;
     el('detail').disabled = true;
     el('detail').parentElement.title = 'Terrain streaming is off during offline replay';
-    el('predict').checked = false;
-    el('predict').disabled = true;
+    savedTime = snapshot?.outlook?.[0]?.t;
+    el('predict').checked = !!savedTime;
+    el('predict').disabled = !savedTime;
     if (view) view.detail = false;
   }
-  checked = when || -1;
+  checked = when || savedTime || -1;
   updateReception();
 }).catch((e) => {
   console.error(e);

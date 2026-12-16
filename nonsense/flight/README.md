@@ -62,6 +62,33 @@ The viewer reuses wind data across reloads and tabs on the same site. It keeps u
 
 If Open-Meteo returns HTTP 429, the viewer pauses new requests to that host until the service's retry time, or for five minutes if the browser cannot read it. Other weather hosts and compatible cached samples remain available. Each completed batch is saved separately so a retry can pick up where it stopped. Clearing site data removes the weather cache and saved radio reports.
 
+### Save and replay V1 weather
+
+Run these commands from the repository root with Node 20.13 or later. The executable uses the viewer's own decoder and weather calculations. If `wspr_20m.csv` is present, it also uses Python 3 to read the local collector through `telemetry.py`. No package installation is required.
+
+```sh
+./nonsense/flight/tools/backup-weather.mjs
+./nonsense/flight/tools/backup-weather.mjs --verify
+```
+
+The backup lives in `weather_data_backup/v1_flight/`, outside the public site. Keep that folder together with the viewer source and assets for long-term replay. Each run merges the bundled reports, earlier backup, local collector and WSPR Live. Receiver identities are omitted. The script saves these files.
+
+- `history.json` contains V1 radio frames, reception counts and decoded fixes. `winds.json` contains the wind vectors used for gaps between fixes. The script reuses existing samples when both endpoints still match.
+- `snapshots/*.json.gz` holds one forecast per run while the last airborne fix is less than 48 hours old. Each file includes its own history and winds, the original Open-Meteo forecast responses, the drift estimate, the 48-hour path and the uncertainty bounds. The UTC filename identifies when the forecast started. The `captured` and `completed` timestamps use Unix milliseconds. Route times use Unix seconds.
+
+Use `--history-only` to update completed gaps without requesting a forecast. If the ensemble service throttles a request, the script saves the partial snapshot and exits with an error. After the indicated retry time, use `--resume` to finish its uncertainty bounds. The missing weather samples come from the model available at retry time. If the forecast itself was interrupted, run a fresh backup. The script runs once per invocation.
+
+`--verify` checks the historical route, then recomputes the latest prediction from the saved weather responses with network access disabled. It reports an incomplete forecast if any stage is missing.
+
+To build a standalone offline copy, choose a new directory and serve it locally.
+
+```sh
+./nonsense/flight/tools/backup-weather.mjs --export /tmp/bloonin-replay
+python3 -m http.server 8766 --bind 127.0.0.1 --directory /tmp/bloonin-replay
+```
+
+Open [the local replay](http://127.0.0.1:8766/?offline). The export uses the latest history and includes the latest saved prediction if the frames match. To select an earlier snapshot, append its filename from `snapshots/` to `--export DIR`, `--verify` or `--resume`. The exported copy uses the local globe. It contains no satellite imagery or elevation tiles from the streaming providers.
+
 ### Optional local collector
 
 If you want to follow changes to `wspr_20m.csv` directly, stop the static server and run `python3 nonsense/flight/telemetry.py`. This helper opens the viewer and reads the collector file every two minutes. It leaves the CSV and SQLite store untouched. Add `--offline` for local data and maps only, or `--input /path/to/spots.csv` to select another file.
