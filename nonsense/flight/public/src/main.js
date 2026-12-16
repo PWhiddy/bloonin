@@ -4,6 +4,7 @@ import { View } from './view.js?v=17';
 import { sunAngle, solarEvents, contactCutoff, forecastWindows } from './earth.js?v=11';
 import { icon } from './icons.js?v=8';
 import { maxAge, project, forecastPath } from './wind.js?v=6';
+import { remainingWindows, splitForecast } from './playback.js';
 import { flightGaps, initialPath, reconstruct } from './gaps.js?v=6';
 
 const el = (id) => document.getElementById(id);
@@ -16,13 +17,13 @@ let view,
   lookup,
   point,
   t = 0,
-  playing = false,
-  follow = true,
+  playback = 'paused',
   connected = false,
   checked = null;
 let first, lastFix, end, replay, peak;
 let routeSeek = null, lastHeard, receptionTimer;
 let projection = null, outlook = null, weatherRequest, weatherKey, nextWeather = 0, retryOutlook = 0;
+let replacingEstimate = false;
 let gaps = [], estimates = [], gapRequest, gapKey, retryGaps = 0;
 let windows = [], partials = [];
 const gapCache = new Map();
@@ -48,15 +49,25 @@ function message(s) {
   txt('notice', s);
   el('notice').hidden = false;
 }
-function setPlay(enabled) {
+// Live advances on UTC seconds. Replay advances on animation frames.
+// Offline archives have a fixed latest point and start paused.
+const following = () => playback === 'live' || playback === 'latest';
+function setPlayback(mode) {
   routeSeek = null;
-  playing = enabled;
+  playback = mode;
+  if (mode === 'live') el('rate').selectedIndex = 0;
+  const enabled = mode === 'live' || mode === 'replay';
   el('play').innerHTML = icon(enabled ? 'pause' : 'play');
-  el('play').setAttribute('aria-label', enabled ? 'Pause replay' : 'Play flight');
+  el('play').setAttribute('aria-label', mode === 'live' ? 'Pause live tracking' : enabled ? 'Pause replay' : 'Play flight');
   requestFrame();
 }
+function followLatest() {
+  setPlayback(connected === null ? 'latest' : 'live');
+  select(tracks[0]);
+}
 function select(a, cursor) {
-  if (track?.id !== a.id) routeSeek = null;
+  const sameFlight = track?.id === a.id;
+  if (!sameFlight) routeSeek = null;
   track = a;
   const fix = track.points.at(-1);
   first = track.points[0].t;
@@ -65,7 +76,11 @@ function select(a, cursor) {
   el('mission').parentElement.dataset.short = 'V1 ' + a.variant + ' · ' + day(first);
   const key = [a.id, lastFix, fix.lat, fix.lon, fix.alt, fix.km].join('/');
   if (key !== weatherKey) {
+    // A report usually arrives several minutes after its timestamp. Keep the
+    // current timeline until we have winds anchored to the replacement fix.
+    const replace = sameFlight && (replacingEstimate || !!projection) && t > lastFix;
     clearWind();
+    replacingEstimate = replace;
     weatherKey = key;
   }
   updateGaps();
@@ -112,7 +127,7 @@ async function updateGaps() {
         gapCache.set(key, path);
         gaps = gaps.slice();
         gaps[i] = path;
-        timeline(follow ? null : t);
+        timeline(following() ? null : t);
       } catch (error) {
         if (request.signal.aborted) return;
         retryGaps = Date.now() + 300000;
@@ -128,7 +143,7 @@ async function updateGaps() {
 }
 el('fill-gaps').onchange = () => {
   updateGaps();
-  timeline(follow ? null : t);
+  timeline(following() ? null : t);
 };
 
 // The altitude paths and ticks share the chart's 48-unit SVG scale.
@@ -138,12 +153,15 @@ function positionTick(tick, p) {
   tick.style.setProperty('--profile-y', 100 * profileY(p) / 48 + '%');
 }
 
-function timeline(cursor) {
-  replay = replayPoints(track.points, projection, gaps, outlook);
-  const past = projection ? [...gaps, projection] : gaps;
-  windows = [];
-  el('cutoff').hidden = !outlook;
-  if (outlook) {
+function timeline(cursor, clockTick = false) {
+  if (replacingEstimate) return;
+  const now = savedTime ?? Math.floor(Date.now() / 1000);
+  const { drift, future } = splitForecast(projection, outlook, now);
+  replay = replayPoints(track.points, drift, gaps, future);
+  const past = drift ? [...gaps, drift] : gaps;
+  const present = drift?.at(-1).t ?? lastFix;
+  if (!clockTick) windows = [];
+  if (!clockTick && future) {
     const contacts = track.contacts;
     const through = Math.min(outlook[0].t, Math.max(checked || 0, contacts.at(-1) || 0));
     // Hiding the amber gap paths shouldn't change the observed angles.
@@ -151,16 +169,20 @@ function timeline(cursor) {
     const history = el('fill-gaps').checked ? replay : replayPoints(track.points, projection,
       flightGaps(track.points).map(g => gapCache.get(g.key) ?? initialPath(g, archive)));
     const { angle, count } = contactCutoff(history, contacts, through);
-    windows = forecastWindows(outlook, angle);
+    windows = forecastWindows(future, angle);
     txt('cutoff', angle == null ? 'Waiting for a radio contact boundary to estimate the Sun angle.' :
       'Forecast online above ' + angle.toFixed(1) + '° solar elevation, averaged from ' + count +
       (count === 1 ? ' observed start or stop.' : ' observed starts and stops.') +
       ' Circles mark predicted changes. Reception can vary.');
   }
   const runs = past.flatMap(path => receptionSections(path, track.partials));
-  const offline = runs.filter(s => !s.partial).map(s => s.points);
   partials = runs.filter(s => s.partial).map(s => s.points);
-  estimates = [...runs, ...windows];
+  estimates = runs.concat(clockTick ? remainingWindows(windows, drift.at(-1)) : windows);
+  // The timeline's scale, markers and altitude graph only change on a
+  // data refresh. Avoid rebuilding the SVG and replacing focused controls.
+  if (clockTick) return seek(present);
+  const offline = runs.filter(s => !s.partial).map(s => s.points);
+  el('cutoff').hidden = !outlook;
   el('partial-key').hidden = !partials.length;
   const calibrated = windows[0]?.online != null;
   el('forecast-key').hidden = !outlook;
@@ -173,7 +195,7 @@ function timeline(cursor) {
   slider.min = first;
   slider.max = end;
   slider.disabled = el('play').disabled = first === end;
-  if (slider.disabled && playing) setPlay(false);
+  if (slider.disabled && playback === 'replay') setPlayback('paused');
   const scrub = el('scrub');
   scrub.style.setProperty('--split', (projection ? split : 1) * 100 + '%');
   scrub.classList.toggle('has-projection', !!projection);
@@ -216,7 +238,7 @@ function timeline(cursor) {
   drawSunEvents(span);
   el('hover').hidden = true;
   // Live follows the join between the amber estimate and the gray forecast.
-  seek(cursor ?? projection?.at(-1).t ?? lastFix);
+  seek(cursor ?? present);
 }
 
 let band = null, worker, job = 0;
@@ -265,6 +287,7 @@ function updateSpread(path) {
 function clearWind() {
   weatherRequest?.abort();
   weatherRequest = null;
+  replacingEstimate = false;
   if (projection) updateSpread(null);
   projection = outlook = null;
   nextWeather = retryOutlook = 0;
@@ -284,7 +307,7 @@ async function updateWind() {
     txt('wind-status', 'Saved forecast from ' + day(savedTime, true) + ' ' + utc(savedTime) + ' UTC.');
     el('spread').hidden = false;
     showSpread(snapshot.band);
-    timeline(follow ? null : t);
+    timeline(following() ? null : t);
     return;
   }
   const now = Math.floor(Date.now() / 1000);
@@ -294,9 +317,9 @@ async function updateWind() {
     : now <= lastFix || fix.alt < 100 ? 'Waiting for an airborne fix' : '';
   if (reason) {
     txt('wind-status', reason);
-    const hadForecast = !!projection;
+    const hadForecast = !!projection || replacingEstimate;
     clearWind();
-    if (hadForecast) timeline(follow ? null : t);
+    if (hadForecast) timeline(following() ? null : t);
     return;
   }
   if (weatherRequest || now < nextWeather || document.hidden) return;
@@ -305,10 +328,10 @@ async function updateWind() {
   try {
     const path = await project(fix, now, request.signal);
     if (request.signal.aborted) return;
-    if (!outlook) {
+    if (!outlook && !replacingEstimate) {
       // Make the present available as soon as possible on first load.
       projection = path;
-      timeline(follow ? null : t);
+      timeline(following() ? null : t);
     }
     let future = null;
     if (now >= retryOutlook) {
@@ -336,11 +359,12 @@ async function updateWind() {
   } finally {
     if (weatherRequest === request) {
       weatherRequest = null;
+      replacingEstimate = false;
       nextWeather = now + (projection ? 60 : 300);
       // Start at the last complete fix. Join the amber drift and dotted
       // forecast at their shared present point without resetting the spread.
       updateSpread(projection && replayPoints(projection, outlook));
-      timeline(follow ? null : t);
+      timeline(following() ? null : t);
     }
   }
 }
@@ -544,6 +568,7 @@ function updateStatus() {
   const age = Date.now() / 1000 - tracks[0].points.at(-1).t;
   txt('age', point.forecasted ? 'Forecasted' : routeStatus(point));
   el('age').classList.toggle('partial', !!point.partial);
+  const follow = following();
   el('live').setAttribute('aria-pressed', follow);
   const showFix = follow && point.projected;
   el('live').title = showFix ? 'Return to the last reported fix' : 'Follow the latest position';
@@ -579,35 +604,42 @@ function receive(list, heard) {
     return;
   }
   tracks = list;
-  const selected = follow ? list[0] : list.find((x) => x.id === track?.id) || list[0];
+
   const items = list.map((a) => {
     const first = a.points[0];
     return new Option('V1 ' + a.variant + '  ·  ' + day(first.t, true), a.id);
   });
   el('mission').replaceChildren(...items);
-  select(selected, follow ? null : t);
+  const selected = list.find(x => x.id === track?.id);
+  if (!selected || (following() && selected !== list[0])) followLatest();
+  else select(selected, following() ? null : t);
 }
 function toggle() {
   if (!replay || first === end) return;
-  follow = false;
-  if (t >= end) seek(first);
-  setPlay(!playing);
+  if (playback === 'live' || playback === 'replay') setPlayback('paused');
+  else {
+    if (t >= end) seek(first);
+    setPlayback('replay');
+  }
   updateStatus();
 }
 el('play').onclick = toggle;
+el('rate').onchange = () => {
+  if (playback !== 'live') return;
+  setPlayback('replay');
+  updateStatus();
+};
 el('mission').onchange = (e) => {
-  setPlay(false);
-  follow = e.target.value === tracks[0].id;
+  if (e.target.value === tracks[0].id) return followLatest();
+  setPlayback('paused');
   select(tracks.find((x) => x.id === e.target.value));
 };
 function scrubTo(time) {
-  follow = false;
-  setPlay(false);
+  setPlayback('paused');
   seek(time);
 }
 function seekAlongRoute(time) {
-  follow = false;
-  setPlay(false);
+  setPlayback('paused');
   const to = clamp(Math.round(time), first, end);
   if (to === t) return seek(to);
   const fraction = Math.abs(to - t) / Math.max(1, end - first);
@@ -653,16 +685,9 @@ el('slider').onpointermove = (e) => {
 el('slider').onpointerleave = () => (el('hover').hidden = true);
 el('fix-mark').onclick = () => scrubTo(lastFix);
 el('live').onclick = () => {
-  if (tracks.length) {
-    setPlay(false);
-    if (follow && point?.projected) {
-      follow = false;
-      seek(lastFix);
-    } else {
-      follow = true;
-      select(tracks[0]);
-    }
-  }
+  if (!tracks.length) return;
+  if (following() && point?.projected) scrubTo(lastFix);
+  else followLatest();
 };
 function settings(open) {
   el('preferences').hidden = !open;
@@ -721,13 +746,14 @@ document.addEventListener('visibilitychange', () => {
 function scheduleNext(now, cam) {
   const wind = view.motion && cam.range < 150;
   const fps = Number(el('idle-rate').value);
-  if (playing || routeSeek || view.moving || (wind && !fps)) {
+  if (playback === 'replay' || routeSeek || view.moving || (wind && !fps)) {
     windDue = undefined;
     requestFrame();
     return;
   }
   let wake = view.earth.terrain.nextUpdate;
-  if (view.light === 'now') wake = Math.min(wake, performance.now() + 1000 - Date.now() % 1000);
+  if (view.light === 'now' || (playback === 'live' && outlook && t < end))
+    wake = Math.min(wake, performance.now() + 1000 - Date.now() % 1000);
   if (wind) {
     // Keep the sway on wall time, even on high-refresh displays.
     const interval = 1000 / fps;
@@ -761,16 +787,19 @@ function render(now) {
     const u = MathUtils.smootherstep(change.elapsed, 0, change.duration);
     if (u === 1) routeSeek = null;
     seek(u === 1 ? change.to : MathUtils.lerp(change.from, change.to, u));
-  } else if (playing) {
+  } else if (playback === 'live') {
+    const nowUTC = Math.floor(Date.now() / 1000);
+    if (outlook && t !== Math.min(nowUTC, end)) timeline(null, true);
+  } else if (playback === 'replay') {
     const next = replay.find((p) => p.t > t);
     // Only unfilled gaps (such as ground tests) are skipped. Airborne
     // estimates already have a continuous timeline before winds arrive.
     const atGap = next && (next.t - t > GAP_SECONDS || point.gap);
     seek(atGap ? next.t : t + dt * parseInt(el('rate').value));
-    if (t >= end) setPlay(false);
+    if (t >= end) setPlayback('paused');
   }
   const oldSegments = view.routeSegments;
-  const cam = view.frame(point, track, dt, estimates, playing || !!routeSeek, band);
+  const cam = view.frame(point, track, dt, estimates, playback === 'replay' || !!routeSeek, band);
   if (pointer && oldSegments !== view.routeSegments) updatePathHover();
   if (pointer || point.launch || !el('reference').hidden) updatePhoto();
   const hideLegend = !estimates.length || cam?.range < 100;

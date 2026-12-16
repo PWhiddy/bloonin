@@ -34,7 +34,11 @@ The browser reads reports from WSPR Live, winds from Open-Meteo, imagery from Es
 
 The replay slider extends through the end of the forecast. Click the white marker to jump to the last report, or scrub and play through the amber estimates and the gray **Forecasted** section. Live tracking stays at the current estimate, where the gray dots begin.
 
-**Show fix** returns to the last complete report. **Go live** resumes following the estimate. **Last heard** shows the age of the latest valid WSPR message, even while replaying an earlier time. Hover over it to see the UTC timestamp and data source. The probe is **online** for 30 minutes after each message, then **offline**. A single message updates this status. A new position still requires all four frames.
+The live page starts at **1×**. **Go live** resets the speed to 1× and follows the current UTC second. Between wind updates, the viewer uses the existing forecast to advance the estimate. If winds run out, the cursor waits at the latest available position. Returning to a hidden tab catches up to the current time. Offline replays start paused.
+
+**Pause** holds the selected time while reports continue to arrive. **Play** resumes replay from there. Changing speed during live tracking switches to replay. Scrubbing or choosing **Show fix** pauses replay. **Show fix** returns to the last complete report.
+
+**Last heard** shows the age of the latest valid WSPR message, even while replaying an earlier time. Hover over it to see the UTC timestamp and data source. The probe is **online** for 30 minutes after each message, then **offline**. A single message updates this status. A new position still requires all four frames.
 
 Light gray dots predict **online** periods and darker gray dots predict **offline** periods. Hover over a circle for the predicted change time or click it to jump there. View settings shows the current solar elevation cutoff and observation count.
 
