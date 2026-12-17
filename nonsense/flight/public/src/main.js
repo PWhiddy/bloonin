@@ -439,6 +439,8 @@ function seek(when) {
   el('grip').style.left = pct;
   updateClock();
   updateStatus();
+  // Dragging the thumb can seek while playback and the globe are idle.
+  requestFrame();
 }
 
 function updateClock() {
