@@ -1,4 +1,5 @@
-import { uncertainty } from './uncertainty.js?v=3';
+import { uncertainty } from './uncertainty.js?v=4';
+import { corridor } from './corridor.js';
 
 // Parsing the profiles and propagating the ensemble must not block camera
 // input. Keep only one active job in this tab.
@@ -10,7 +11,7 @@ self.onmessage = async ({ data: { id, path } }) => {
   const controller = current = new AbortController();
   try {
     const band = await uncertainty(path, controller.signal);
-    if (!controller.signal.aborted) self.postMessage({ id, band });
+    if (!controller.signal.aborted) self.postMessage({ id, band: { ...band, surface: corridor(band) } });
   } catch (error) {
     if (controller.signal.aborted) return;
     // Rate limits are shared across tabs and checked after cache lookups.

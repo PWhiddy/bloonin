@@ -1,5 +1,6 @@
 import * as T from '../lib/three.module.js';
 import { Earth, normal, basis } from './earth.js?v=11';
+import { corridor } from './corridor.js';
 import { Rig, balloonCenter, fitRigCamera } from './rig.js?v=12';
 import { R, DEG, clamp, GAP_SECONDS } from './data.js?v=8';
 const vec = (...a) => new T.Vector3(...a);
@@ -296,6 +297,8 @@ export class View {
     if (!p) return;
     const pathChanged = this.path !== track.points || this.estimates !== estimates || this.band !== band;
     if (pathChanged) {
+      // The live worker supplies the surface. Build it once for saved replays.
+      if (this.band !== band) this.surface = band && (band.surface ?? corridor(band));
       this.band = band;
       this.path = track.points;
       this.estimates = estimates;
@@ -310,7 +313,7 @@ export class View {
       };
       this.path.forEach(add);
       for (const { points } of estimates) points.forEach(add);
-      if (band) for (const edge of [band.left, band.right, band.tip]) edge.forEach(add);
+      if (this.surface) for (const p of this.surface.points) box.expandByPoint(p);
       this.center = box.getCenter(vec());
       const span = box.getSize(vec()).length();
       const oldRange = this.fitRange;
@@ -436,16 +439,17 @@ export class View {
     const alpha = clamp((cam.range - 22) / 22, 0, 1);
     const ec = camera.position.clone().add(vec(0, R + p.alt, 0));
     const v = vec(), d = vec(), nearest = vec();
-    const pos = (point) => {
-      v.copy(this.positions.get(point) || xyz(point)).sub(origin).applyMatrix4(inv);
+    const project = (position, time) => {
+      v.copy(position).sub(origin).applyMatrix4(inv);
       d.copy(v).sub(camera.position);
       nearest.copy(ec).addScaledVector(d, clamp(-ec.dot(d) / d.lengthSq(), 0, 1));
       if (nearest.length() < R - 1) return null;
-      return toPixel(v, point.t);
+      return toPixel(v, time);
     };
+    const pos = point => project(this.positions.get(point) || xyz(point), point.t);
     // The envelope is at flight altitude. Project its edges with the same
     // horizon test as the track, but keep route picking on the centerline.
-    if (this.band) drawEnvelope(x, this.band, pos, alpha);
+    if (this.surface) drawEnvelope(x, this.surface, project, alpha);
     // Use exactly the geometry drawn on the HUD. A hidden endpoint,
     // signal gap or new stroke breaks both drawing and hit testing.
     const trace = (path, a, b) => {
@@ -613,36 +617,27 @@ export class View {
   }
 }
 
-// Fill adjacent strips in a single operation to avoid alpha seams. Break
-// strokes at occluded vertices instead of closing them across the globe.
-function drawEnvelope(ctx, band, pos, alpha) {
+// Fill the swept cells in one pass so overlapping forecasts are never
+// painted darker. Only their exposed edges get a stroke.
+function drawEnvelope(ctx, surface, project, alpha) {
+  const vertices = surface.points.map(p => project(p));
   const outline = new Path2D(), area = new Path2D();
-  function edge(points) {
-    let previous = null;
-    return points.map(point => {
-      const p = pos(point);
-      if (p) {
-        if (previous) outline.lineTo(p.x, p.y);
-        else outline.moveTo(p.x, p.y);
-      }
-      previous = p;
-      return p;
-    });
+  for (const [i, j] of surface.edges) {
+    const a = vertices[i], b = vertices[j];
+    if (!a || !b) continue;
+    outline.moveTo(a.x, a.y);
+    outline.lineTo(b.x, b.y);
   }
-  const left = edge(band.left), right = edge(band.right), tip = edge(band.tip);
-  for (let i = 1; i < left.length; i++) {
-    const a = left[i - 1], b = left[i], c = right[i], d = right[i - 1];
-    if (!a || !b || !c || !d) continue;
-    area.moveTo(a.x, a.y);
-    area.lineTo(b.x, b.y);
-    area.lineTo(c.x, c.y);
-    area.lineTo(d.x, d.y);
-    area.closePath();
-  }
-  if (tip.every(Boolean)) {
-    area.moveTo(tip[0].x, tip[0].y);
-    for (const p of tip) area.lineTo(p.x, p.y);
-    area.closePath();
+  for (const face of surface.faces) {
+    let first = true;
+    for (const index of face) {
+      const p = vertices[index];
+      if (!p) continue;
+      if (first) area.moveTo(p.x, p.y);
+      else area.lineTo(p.x, p.y);
+      first = false;
+    }
+    if (!first) area.closePath();
   }
   ctx.save();
   ctx.globalAlpha = alpha;

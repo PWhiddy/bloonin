@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { R, distance, replayPoints } from '../public/src/data.js';
+import { R, distance, replayPoints, wrap } from '../public/src/data.js';
+import { corridor } from '../public/src/corridor.js';
+import { normal } from '../public/src/earth.js';
 import { advance } from '../public/src/wind.js';
 import { envelope, propagate, uncertainty } from '../public/src/uncertainty.js';
 
@@ -66,6 +68,38 @@ test('a short final offline step does not fold the outlines back at the forecast
   for (const side of [band.left, band.right]) {
     assert.ok(metres(side.at(-3), side.at(-2)) < 100);
   }
+});
+
+test('tilted ellipses that fold back across the date line leave a closed outer outline', () => {
+  const path = [179, 179.4, 179.8, -179.8, -179.4].map((lon, i) => ({ ...start, lon, t: start.t + 600 * i }));
+  const axes = [[0, 0, 0], [0, 10, 15], [50, 25, 30], [-50, 25, 30], [3, 30, 20]];
+  const tracks = axes.map(([x, y, u]) => winds.map((_, i) => {
+    const a = 2 * Math.PI * i / winds.length;
+    return [1000 * (x * Math.cos(a) + u * Math.sin(a)), 1000 * y * Math.cos(a)];
+  }));
+  const band = envelope(path, tracks);
+  assert.ok(wrap(band.left[3].lon - band.left[2].lon) < 0, 'the original side goes backwards');
+  const { points, faces, edges } = corridor(band);
+  const radius = R + start.alt;
+  assert.ok(points.every(p => p.x < 0 && Math.abs(p.length() - radius) < 1e-6));
+  const planes = faces.map(face => face.map((i, j) =>
+    points[i].clone().cross(points[face[(j + 1) % face.length]]).normalize()));
+  const inside = (p, tolerance) => planes.some(face => face.every(n => n.dot(p) > tolerance));
+  for (const { lat, lon } of path) assert.ok(inside(normal(lat, lon).multiplyScalar(radius), -.01));
+  for (const p of [path[0], band.tip[24]]) {
+    const target = normal(p.lat, p.lon).multiplyScalar(radius);
+    assert.ok(edges.some(([i]) => points[i].distanceTo(target) < .01), 'start and rounded tip are visible');
+  }
+  for (const [i, j] of edges) {
+    assert.ok(edges.some(([k]) => points[j].distanceTo(points[k]) < .01), 'no open ends');
+    assert.ok(!inside(points[i].clone().lerp(points[j], .5), .01), 'no strokes inside the fill');
+  }
+});
+
+test('zero spread along a straight track produces no spurious uncertainty outline', () => {
+  const path = route(1);
+  const band = envelope(path, path.map(() => winds.map(() => [0, 0])));
+  assert.deepEqual(corridor(band), { points: [], faces: [], edges: [] });
 });
 
 test('opposing winds can reconverge and local wind shear can increase dispersion', () => {

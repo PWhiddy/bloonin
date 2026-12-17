@@ -1,6 +1,6 @@
 import { MathUtils } from '../lib/three.module.js';
 import { liveFeed, replayPoints, receptionSections, sample, geography, clamp, GAP_SECONDS } from './data.js?v=8';
-import { View } from './view.js?v=17';
+import { View } from './view.js?v=18';
 import { sunAngle, solarEvents, contactCutoff, forecastWindows } from './earth.js?v=11';
 import { icon } from './icons.js?v=8';
 import { maxAge, project, forecastPath } from './wind.js?v=6';
@@ -268,7 +268,7 @@ function updateSpread(path) {
   if (!band) statusText('spread', 'Calculating wind uncertainty since the last report…');
   try {
     if (!worker) {
-      worker = new Worker(new URL('./uncertainty-worker.js?v=3', import.meta.url), { type: 'module' });
+      worker = new Worker(new URL('./uncertainty-worker.js?v=4', import.meta.url), { type: 'module' });
       worker.onmessage = ({ data }) => {
         if (data.id !== job) return;
         if (data.error && !data.retryAt) console.warn('Ensemble winds unavailable', data.error);

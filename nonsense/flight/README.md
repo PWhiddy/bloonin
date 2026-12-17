@@ -58,7 +58,9 @@ The two outlines start together at the last complete GPS fix. They follow the am
 
 The viewer samples the [ECMWF ensemble via Open-Meteo](https://open-meteo.com/en/docs/ensemble-api) every six hours along the path, with intermediate wind estimates every three hours. It follows each member's departures from the ensemble mean over time. Wind samples 120 km north, south, east and west of each location help estimate how the wind changes as the balloon drifts away from the expected route.
 
-At each time step the viewer fits an ellipse around the estimated route, sized to include at least 90% of the simulated positions (46 out of 51 when all members are available). The side boundaries can narrow where the winds converge. The forward half of the final ellipse rounds the tip according to the spread in distance traveled. The simulations hold altitude constant and exclude errors in the reported position. The percentage describes wind spread at each time step, with no guarantee the balloon stays inside the outlines. If fewer than 20 members have complete data or the ensemble request fails, the estimated route remains available on its own.
+At each time step the viewer fits an ellipse around the estimated route, sized to include at least 90% of the simulated positions (46 out of 51 when all members are available). The viewer connects each pair of successive ellipses on the globe and draws the outer boundary of the combined area. The band can narrow where the winds converge, and the last ellipse gives the tip its rounded shape.
+
+The simulations hold altitude constant and exclude errors in the reported position. The percentage describes wind spread at each time step, with no guarantee the balloon stays inside the outlines. If fewer than 20 members have complete data or the ensemble request fails, the estimated route remains available on its own.
 
 If future winds are unavailable, the slider ends at the current estimate. If winds since the last fix are missing, the last fix is below 328 ft or it is more than 48 hours old, the viewer stops at the last report.
 

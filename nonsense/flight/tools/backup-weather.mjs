@@ -208,6 +208,9 @@ async function verify(name) {
   if (name) verifyHistory(saved.history, saved.winds);
   const result = {};
   if (saved.result.projection) await predict(saved, result, true);
+  // Older snapshots predate the rendering axes. All of their original
+  // values, including both boundaries and the end cap, must still match.
+  if (result.band && !saved.result.band.ellipses) delete result.band.ellipses;
   assert.deepEqual(result, saved.result);
   console.log('Offline reproduction matched', file);
   assert(!saved.error && result.band, 'Incomplete snapshot — ' + (saved.error ?? 'missing uncertainty'));
@@ -215,12 +218,17 @@ async function verify(name) {
 
 // Build a separate offline site, leaving the public site and its data alone.
 // A dated snapshot must always be paired with the frames it was based on.
-function exportReplay(directory, name) {
+async function exportReplay(directory, name) {
   const saved = openSnapshot(name)?.saved;
   const history = name ? saved.history : read(historyFile);
   const winds = name ? saved.winds : read(windsFile);
-  if (saved?.result.outlook && JSON.stringify(history.frames) === JSON.stringify(saved.history.frames))
-    winds.snapshot = saved.result;
+  if (saved?.result.outlook && JSON.stringify(history.frames) === JSON.stringify(saved.history.frames)) {
+    // Recover the missing ellipse axes entirely from saved profiles. Leave
+    // the user's original compressed backup unchanged.
+    const result = saved.result;
+    if (result.band && !result.band.ellipses) await predict(saved, result, true);
+    winds.snapshot = result;
+  }
   verifyHistory(history, winds);
   mkdirSync(directory);
   cpSync(join(viewer, 'public'), directory, { recursive: true });
@@ -235,7 +243,7 @@ try {
   else if (args.length === 1 && args[0] === '--history-only') await backup(true);
   else if (args.length <= 2 && args[0] === '--verify') await verify(args[1]);
   else if (args.length <= 2 && args[0] === '--resume') await resume(args[1]);
-  else if (args.length >= 2 && args.length <= 3 && args[0] === '--export') exportReplay(args[1], args[2]);
+  else if (args.length >= 2 && args.length <= 3 && args[0] === '--export') await exportReplay(args[1], args[2]);
   else throw Error('Usage: backup-weather.mjs [--history-only | --verify [name] | --resume [name] | --export DIR [name]]');
 } catch (error) {
   console.error(error.message.slice(0, 600), error.cause?.message ?? '');

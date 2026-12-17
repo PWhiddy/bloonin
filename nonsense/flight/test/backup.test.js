@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { gunzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
 
 // Each CLI invocation starts with an empty in-memory cache. Only the files
 // written by a previous invocation can provide data for verification.
@@ -72,4 +72,14 @@ test('weather backup resumes after throttling and reproduces a standalone snapsh
   run('offline', '--export', 'replay', name);
   const exported = JSON.parse(readFileSync(join(cwd, 'replay/winds.json')));
   assert.deepEqual(exported.snapshot, complete.result);
+
+  // Snapshots saved before the renderer kept full ellipses can recover
+  // them using archived wind profiles without changing the original file.
+  const legacy = snapshot();
+  delete legacy.result.band.ellipses;
+  writeFileSync(join(folder, 'snapshots', name), gzipSync(JSON.stringify(legacy)));
+  run('offline', '--verify', name);
+  run('offline', '--export', 'legacy', name);
+  assert.deepEqual(JSON.parse(readFileSync(join(cwd, 'legacy/winds.json'))).snapshot, complete.result);
+  assert.deepEqual(snapshot(), legacy);
 });

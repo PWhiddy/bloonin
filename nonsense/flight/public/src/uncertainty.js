@@ -176,7 +176,7 @@ function ellipse(offsets, east, north) {
 }
 
 export function envelope(path, tracks) {
-  const left = [], right = [], tip = [];
+  const left = [], right = [], tip = [], ellipses = [];
   let ahead = [1, 0];
   for (const [i, p] of path.entries()) {
     // A partial step at the present can be just seconds long. Measure the
@@ -187,6 +187,9 @@ export function envelope(path, tracks) {
     const speed = Math.hypot(dx, dy);
     if (speed) ahead = [dx / speed, dy / speed];
     const { side: [x, y], front: [u, v] } = ellipse(tracks[i], ...ahead);
+    // Preserve both axes for the swept footprint, even where the ellipse
+    // is stretched along the direction of travel.
+    ellipses.push([p.lat, p.lon, x, y, u, v]);
     left.push(move(p, x, y));
     right.push(move(p, -x, -y));
     if (i === path.length - 1) {
@@ -201,7 +204,7 @@ export function envelope(path, tracks) {
       tip.push(right[i]);
     }
   }
-  return { left, right, tip, members: tracks[0].length };
+  return { left, right, tip, ellipses, members: tracks[0].length };
 }
 
 export async function uncertainty(path, signal) {
