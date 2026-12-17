@@ -4,6 +4,7 @@ import { View } from './view.js?v=17';
 import { sunAngle, solarEvents, contactCutoff, forecastWindows } from './earth.js?v=11';
 import { icon } from './icons.js?v=8';
 import { maxAge, project, forecastPath } from './wind.js?v=6';
+import { FlightClock } from './clock.js';
 import { remainingWindows, splitForecast } from './playback.js';
 import { flightGaps, initialPath, reconstruct } from './gaps.js?v=6';
 
@@ -31,12 +32,14 @@ const savedWinds = fetch('./winds.json')
   .then(r => r.ok ? r.json() : null)
   .catch(() => null);
 let savedTime;
-const utc = (t) => new Date(t * 1000).toISOString().slice(11, 19);
-// Reuse locale formatters across playback frames and pointer movements.
-const dates = [undefined, 'numeric'].map(year => new Intl.DateTimeFormat('en-GB', {
-  day: 'numeric', month: 'short', year, timeZone: 'UTC',
-}));
-const day = (t, year = false) => dates[Number(year)].format(t * 1000);
+const clock = new FlightClock();
+// Keep timestamped service messages current without repeating the requests.
+const messages = new Map();
+function statusText(id, message) {
+  if (typeof message === 'function') messages.set(id, message);
+  else messages.delete(id);
+  txt(id, typeof message === 'function' ? message() : message);
+}
 const numbers = [0, 1].map(n => new Intl.NumberFormat('en-US', {
   minimumFractionDigits: n, maximumFractionDigits: n,
 }));
@@ -71,9 +74,12 @@ function select(a, cursor) {
   track = a;
   const fix = track.points.at(-1);
   first = track.points[0].t;
+  clock.start = first;
+  clock.hasLaunch = !!track.points[0].launch;
   lastFix = fix.t;
   el('mission').value = a.id;
-  el('mission').parentElement.dataset.short = 'V1 ' + a.variant + ' · ' + day(first);
+  updateMissionDates();
+  updateReportTimes();
   const key = [a.id, lastFix, fix.lat, fix.lon, fix.alt, fix.km].join('/');
   if (key !== weatherKey) {
     // A report usually arrives several minutes after its timestamp. Keep the
@@ -105,7 +111,7 @@ async function updateGaps() {
   const pending = () => gaps.filter(path => path[1].provisional).length;
   const status = () => {
     const count = gaps.length - pending();
-    txt('gap-status', !enabled ? 'Gap estimates off' : !gaps.length ? 'No airborne gaps over one hour'
+    statusText('gap-status', !enabled ? 'Gap estimates off' : !gaps.length ? 'No airborne gaps over one hour'
       : !count ? 'Past winds unavailable. Interpolating between fixes.'
       : count < gaps.length ? count + ' of ' + gaps.length + ' gaps use past winds. Others are interpolated.'
       : count + (count === 1 ? ' gap' : ' gaps') + ' estimated from past winds');
@@ -119,7 +125,7 @@ async function updateGaps() {
   try {
     for (const [i, { a, b, key }] of candidates.entries()) {
       if (!gaps[i][1].provisional) continue;
-      txt('gap-status', 'Loading winds for ' + day(a.t) + ' ' + utc(a.t).slice(0, 5) + ' UTC…');
+      statusText('gap-status', () => 'Loading winds for ' + clock.label(a.t) + '…');
       try {
         const path = await reconstruct(a, b, request.signal);
         if (request.signal.aborted) return;
@@ -200,11 +206,6 @@ function timeline(cursor, clockTick = false) {
   scrub.style.setProperty('--split', (projection ? split : 1) * 100 + '%');
   scrub.classList.toggle('has-projection', !!projection);
   scrub.classList.toggle('has-forecast', !!outlook);
-  const same = day(first) === day(end);
-  const label = time => (same ? '' : day(time) + ' · ') + utc(time).slice(0, 5);
-  txt('start', label(first));
-  txt('finish', (outlook ? '+48h · ' : projection ? 'Est. ' : '') + label(end));
-  el('fix-mark').title = 'Last report · ' + day(lastFix, true) + ' ' + utc(lastFix) + ' UTC';
   peak = Math.max(50, ...track.points.map(p => p.alt));
   const path = points => 'M' + points.map(p =>
     (1000 * (p.t - first) / span).toFixed(2) + ' ' + profileY(p).toFixed(2)
@@ -236,6 +237,7 @@ function timeline(cursor, clockTick = false) {
   });
   scrub.style.setProperty('--sections', 'linear-gradient(to right,' + stops.join(',') + ')');
   drawSunEvents(span);
+  updateTimelineTimes();
   el('hover').hidden = true;
   // Live follows the join between the amber estimate and the gray forecast.
   seek(cursor ?? present);
@@ -243,13 +245,13 @@ function timeline(cursor, clockTick = false) {
 
 let band = null, worker, job = 0;
 function rateLimit(retryAt) {
-  return 'Weather service rate limit reached. Retrying after ' + utc(retryAt / 1000) + ' UTC.';
+  return 'Weather service rate limit reached. Retry at ' + clock.time(retryAt / 1000) + '.';
 }
 function showSpread(result, retryAt) {
   band = result || null;
-  txt('spread', band ? 'The outlines start at the last GPS fix. At each time step an ellipse covers at least 90% of the positions ' +
+  statusText('spread', band ? 'The outlines start at the last GPS fix. At each time step an ellipse covers at least 90% of the positions ' +
     'simulated with ' + band.members + ' ECMWF wind scenarios. The balloon may fly outside these bounds.' :
-    retryAt ? rateLimit(retryAt) + ' Showing the path without uncertainty bounds.' :
+    retryAt ? () => rateLimit(retryAt) + ' Showing the path without uncertainty bounds.' :
     'Ensemble winds unavailable. Showing the estimated path without uncertainty bounds.');
   requestFrame();
 }
@@ -263,7 +265,7 @@ function updateSpread(path) {
     return;
   }
   if (band && band.left.at(-1).t > path.at(-1).t) band = null;
-  if (!band) txt('spread', 'Calculating wind uncertainty since the last report…');
+  if (!band) statusText('spread', 'Calculating wind uncertainty since the last report…');
   try {
     if (!worker) {
       worker = new Worker(new URL('./uncertainty-worker.js?v=3', import.meta.url), { type: 'module' });
@@ -304,7 +306,7 @@ async function updateWind() {
     if (projection === snapshot.projection) return;
     projection = snapshot.projection;
     outlook = snapshot.outlook;
-    txt('wind-status', 'Saved forecast from ' + day(savedTime, true) + ' ' + utc(savedTime) + ' UTC.');
+    statusText('wind-status', () => 'Saved forecast · ' + clock.label(savedTime) + '.');
     el('spread').hidden = false;
     showSpread(snapshot.band);
     timeline(following() ? null : t);
@@ -316,7 +318,7 @@ async function updateWind() {
     : now - lastFix > maxAge ? 'Last fix is over 48 hours old'
     : now <= lastFix || fix.alt < 100 ? 'Waiting for an airborne fix' : '';
   if (reason) {
-    txt('wind-status', reason);
+    statusText('wind-status', reason);
     const hadForecast = !!projection || replacingEstimate;
     clearWind();
     if (hadForecast) timeline(following() ? null : t);
@@ -324,7 +326,7 @@ async function updateWind() {
   }
   if (weatherRequest || now < nextWeather || document.hidden) return;
   const request = weatherRequest = new AbortController();
-  txt('wind-status', 'Loading winds along the flight path…');
+  statusText('wind-status', 'Loading winds along the flight path…');
   try {
     const path = await project(fix, now, request.signal);
     if (request.signal.aborted) return;
@@ -335,7 +337,7 @@ async function updateWind() {
     }
     let future = null;
     if (now >= retryOutlook) {
-      if (!outlook) txt('wind-status', 'Loading the next 48 hours of forecast winds…');
+      if (!outlook) statusText('wind-status', 'Loading the next 48 hours of forecast winds…');
       try {
         future = await forecastPath(path.at(-1), request.signal);
       } catch (error) {
@@ -347,13 +349,13 @@ async function updateWind() {
     if (request.signal.aborted) return;
     projection = path;
     outlook = future;
-    txt('wind-status', 'Amber estimates drift since ' + utc(lastFix) + ' UTC. ' +
+    statusText('wind-status', () => 'Amber estimates drift since ' + clock.time(lastFix) + '. ' +
       (outlook ? 'Gray dots forecast the next 48 hours.' :
-        'Forecast unavailable. Retrying after ' + utc(retryOutlook) + ' UTC.'));
+        'Forecast unavailable. Retry at ' + clock.time(retryOutlook) + '.'));
   } catch (error) {
     if (request.signal.aborted) return;
     projection = outlook = null;
-    txt('wind-status', (error.retryAt ? rateLimit(error.retryAt) : 'Winds unavailable.') +
+    statusText('wind-status', () => (error.retryAt ? rateLimit(error.retryAt) : 'Winds unavailable.') +
       ' Showing the last reported fix.');
     if (!error.retryAt) console.warn('Wind estimate paused', error);
   } finally {
@@ -432,13 +434,20 @@ function seek(when) {
   el('slider').classList.toggle('projected', estimated);
   el('slider').classList.toggle('partial', !!point.partial);
   el('slider').classList.toggle('forecasted', !!point.forecasted);
-  el('slider').style.setProperty('--pct', (end === first ? 1 : (t - first) / (end - first)) * 100 + '%');
-  txt('clock', utc(point.t) + ' UTC');
-  txt('stamp', day(point.t, true));
-  el('slider').setAttribute('aria-valuetext', day(t, true) + ' ' + utc(t) + ' UTC, ' + feet(point.alt) + ' ft' +
-    ', ' + routeStatus(point));
+  const pct = (end === first ? 1 : (t - first) / (end - first)) * 100 + '%';
+  el('slider').style.setProperty('--pct', pct);
+  el('grip').style.left = pct;
+  updateClock();
   updateStatus();
-  requestFrame();
+}
+
+function updateClock() {
+  const time = clock.time(point.t);
+  const stamp = clock.caption(point.t);
+  txt('clock', time);
+  el('clock').classList.toggle('long', time.length > 14);
+  txt('stamp', stamp);
+  el('slider').setAttribute('aria-valuetext', stamp + ' · ' + time + ', ' + feet(point.alt) + ' ft, ' + routeStatus(point));
 }
 
 // Hover is independent of playback. Updating the tooltip on a stationary
@@ -489,7 +498,8 @@ function showPathHit(hit) {
   showReadings(p, 'path-');
   el('path-launch').hidden = !p.launch;
   const time = Math.round(p.t);
-  txt('path-time', day(time, true) + ' · ' + utc(time) + ' UTC');
+  el('path-time').dataset.time = time;
+  txt('path-time', clock.label(time));
   tip.classList.toggle('projected', !!p.projected);
   tip.classList.toggle('partial', !!p.partial);
   tip.classList.toggle('forecasted', !!p.forecasted);
@@ -556,9 +566,7 @@ function updateReception() {
     : hours ? hours + 'h' + (minutes ? ' ' + minutes + 'm' : '')
     : minutes ? minutes + 'm' : 'less than a minute';
   txt('feed', 'Last heard ' + ageText + ' ago');
-  el('connection').title = day(lastHeard, true) + ' ' + utc(lastHeard) + ' UTC · ' +
-    (connected === null ? 'Local data' : connected ? 'WSPR Live' : 'Using saved reports');
-  txt('heard-at', 'Last heard ' + el('connection').title);
+  updateReportTimes();
   // Wake at the next whole minute since contact, including the 30-minute cutoff.
   if (!savedTime) receptionTimer = setTimeout(updateReception, Math.ceil((60 - age % 60) * 1000));
   updateStatus();
@@ -576,20 +584,17 @@ function updateStatus() {
     ? (follow ? 'Last fix' : 'Latest')
     : (follow ? (age >= 30 * 60 ? 'Last fix' : 'Live') : 'Go live');
   txt('live-label', action);
-  const fix = track.points.at(-1);
-  txt(
-    'source',
-    'WSPR · 14 MHz · ZL3X' +
-      track.variant +
-      'Z. Last complete fix on ' +
-      day(lastFix, true) +
-      ' at ' +
-      utc(lastFix) +
-      ' UTC from ' +
-      fix.reports +
-      ' reports. ' +
-      (connected ? 'Feed checked at ' + utc(checked) + ' UTC.' : 'Using saved fixes.'),
-  );
+}
+function updateReportTimes() {
+  if (!track) return;
+  if (lastHeard != null && lastHeard <= (savedTime ?? Date.now() / 1000)) {
+    el('connection').title = clock.label(lastHeard) + ' · ' +
+      (connected === null ? 'Local data' : connected ? 'WSPR Live' : 'Using saved reports');
+    txt('heard-at', 'Last heard · ' + el('connection').title);
+  }
+  txt('source', 'WSPR · 14 MHz · ZL3X' + track.variant + 'Z. Last complete fix · ' +
+    clock.label(lastFix) + ' from ' + track.points.at(-1).reports + ' reports. ' +
+    (connected ? 'Feed checked at ' + clock.time(checked) + '.' : 'Using saved fixes.'));
 }
 let signature;
 function receive(list, heard) {
@@ -605,11 +610,7 @@ function receive(list, heard) {
   }
   tracks = list;
 
-  const items = list.map((a) => {
-    const first = a.points[0];
-    return new Option('V1 ' + a.variant + '  ·  ' + day(first.t, true), a.id);
-  });
-  el('mission').replaceChildren(...items);
+  el('mission').replaceChildren(...list.map(a => new Option('', a.id)));
   const selected = list.find(x => x.id === track?.id);
   if (!selected || (following() && selected !== list[0])) followLatest();
   else select(selected, following() ? null : t);
@@ -646,10 +647,58 @@ function seekAlongRoute(time) {
   routeSeek = { from: t, to, elapsed: 0, duration: 0.42 + 0.78 * Math.sqrt(fraction) };
 }
 el('slider').oninput = e => scrubTo(Number(e.target.value));
+function updateMissionDates() {
+  const menu = el('mission');
+  tracks.forEach((flight, i) => {
+    menu.options[i].text = 'V1 ' + flight.variant + '  ·  ' + clock.day(flight.points[0].t, true);
+  });
+  menu.parentElement.dataset.short = 'V1 ' + track.variant + ' · ' + clock.day(first);
+  const names = { utc: 'UTC', local: 'local time (' + clock.zone + ')',
+    launch: clock.hasLaunch ? 'time from launch' : 'time from start', now: 'time from now' };
+  el('time-mode').title = names[clock.mode] + ' · Switch to ' + names[clock.next];
+}
+function updateTimelineTimes() {
+  const includeDay = clock.day(first, true) !== clock.day(end, true);
+  txt('start', clock.tick(first, includeDay));
+  const prefix = clock.relative ? '' : outlook ? '+48h · ' : projection ? 'Est. ' : '';
+  txt('finish', prefix + clock.tick(end, includeDay));
+  el('fix-mark').title = 'Last report · ' + clock.label(lastFix);
+  for (const marker of el('sun-events').children) {
+    const event = marker.className === 'sunrise' ? 'Sunrise' : 'Sunset';
+    marker.setAttribute('aria-label', event + ' · ' + clock.label(Number(marker.dataset.time)));
+  }
+}
+
+// A paused position still moves relative to now. Only touch the text, leaving
+// the WebGL renderer, playback cursor and weather requests asleep.
+let clockTimer;
+function refreshTimes(tick = false) {
+  clearTimeout(clockTimer);
+  if (!point || document.hidden) return;
+  // Live advances the cursor on the next animation frame. Let seek() update
+  // its clock too, so the previous second never flashes as T−00:00:01.
+  if (!tick || playback !== 'live' || !outlook || t >= end) updateClock();
+  updateTimelineTimes();
+  updateReportTimes();
+  if (!el('path-hover').hidden) txt('path-time', clock.label(Number(el('path-time').dataset.time)));
+  if (!el('hover').hidden) txt('hover', hintLabel());
+  for (const [id, render] of messages) txt(id, render());
+  if (clock.mode === 'now') clockTimer = setTimeout(() => refreshTimes(true), 1000 - Date.now() % 1000);
+}
+el('time-mode').onclick = () => {
+  if (!point) return;
+  clock.mode = clock.next;
+  updateMissionDates();
+  refreshTimes();
+};
+document.addEventListener('visibilitychange', () => refreshTimes(true));
+
+let hintLabel;
 function showTimeHint(f, label, p) {
   const width = el('slider').parentElement.clientWidth;
   const hint = el('hover');
-  txt('hover', label);
+  hintLabel = label;
+  txt('hover', label());
   hint.classList.toggle('projected', !!p?.projected);
   hint.classList.toggle('partial', !!p?.partial);
   hint.classList.toggle('forecasted', !!p?.forecasted);
@@ -661,28 +710,51 @@ function drawSunEvents(span) {
   const markers = solarEvents(replay).map(({ t: time, type }) => {
     const marker = document.createElement('button');
     const f = (time - first) / span;
-    const label = (type === 'sunrise' ? 'Sunrise' : 'Sunset') + ' · ' +
-      day(time) + ' · ' + utc(time).slice(0, 5) + ' UTC';
     marker.className = type;
+    marker.dataset.time = time;
     positionTick(marker, sample(replay, time));
-    marker.setAttribute('aria-label', label);
-    marker.onpointerenter = marker.onfocus = () => showTimeHint(f, label);
+    marker.onpointerenter = marker.onfocus = () => showTimeHint(f, () => marker.getAttribute('aria-label'));
     marker.onpointerleave = marker.onblur = () => (el('hover').hidden = true);
     marker.onclick = () => scrubTo(time);
     return marker;
   });
   el('sun-events').replaceChildren(...markers);
 }
+function showSliderHint(f) {
+  const s = first + f * (end - first);
+  const hovered = readingAt(s);
+  showTimeHint(f, () => clock.tick(s, clock.day(first, true) !== clock.day(end, true)) +
+    ' · ' + feet(hovered.alt) + ' ft · ' + routeStatus(hovered), hovered);
+}
 el('slider').onpointermove = (e) => {
   if (!track) return;
   const rect = el('slider').parentElement.getBoundingClientRect();
-  const f = clamp((e.clientX - rect.left) / rect.width, 0, 1),
-    s = first + f * (end - first);
-  const hovered = readingAt(s);
-  showTimeHint(f, (day(first) === day(end) ? '' : day(s) + ' · ') + utc(s).slice(0, 5) +
-    ' · ' + feet(hovered.alt) + ' ft · ' + routeStatus(hovered), hovered);
+  showSliderHint(clamp((e.clientX - rect.left) / rect.width, 0, 1));
 };
-el('slider').onpointerleave = () => (el('hover').hidden = true);
+// A native touch on the edge of the thumb can jump several hours. Drag
+// from the original grab point instead. Track taps and keys stay native.
+const grip = el('grip');
+let drag;
+grip.onpointerdown = e => {
+  if (!e.isPrimary || e.button !== 0 || !point || first === end) return;
+  e.preventDefault();
+  el('slider').focus({ preventScroll: true });
+  grip.setPointerCapture(e.pointerId);
+  drag = { id: e.pointerId, x: e.clientX, time: t, width: grip.parentElement.getBoundingClientRect().width };
+  scrubTo(t);
+};
+grip.onpointermove = e => {
+  if (!e.isPrimary || !point || first === end) return;
+  if (drag?.id === e.pointerId) {
+    seek(Math.round(drag.time + (e.clientX - drag.x) / drag.width * (end - first)));
+  }
+  showSliderHint((t - first) / (end - first));
+};
+grip.onlostpointercapture = () => {
+  drag = null;
+  el('hover').hidden = true;
+};
+grip.onpointerleave = el('slider').onpointerleave = () => (el('hover').hidden = true);
 el('fix-mark').onclick = () => scrubTo(lastFix);
 el('live').onclick = () => {
   if (!tracks.length) return;

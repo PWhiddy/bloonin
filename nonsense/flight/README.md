@@ -4,7 +4,9 @@ This local WebGL 2 viewer follows the V1 balloon. After the password prompt, the
 
 The route and timeline stay **Online** between complete fixes up to one hour apart. In longer gaps, partial messages within an hour of one another or a neighboring fix connect in lavender. The lavender dots mark the last partial message before silence and the first when reception resumes. An isolated message appears as one dot. The positions are estimated along the wind path. Late reports can complete a fix and update the colors. Only a complete fix resets the uncertainty bounds.
 
-Hover over any visible section of the route to see its UTC time, location, coordinates, altitude, speed and distance. A thin white line marks that time on the timeline. Click or tap the route to pause playback and move smoothly along the flight to that time. Dragging still orbits the camera.
+Click or tap the clock beside Play to cycle through **UTC**, **local time** on your device, **From launch** and **From now**. The timeline, route previews, event markers and exact report times follow that choice. Relative times count total hours across days. For example, `T−01:30:00` means 90 minutes before the reference and `T+26:00:00` means 26 hours after it. **From now** keeps ticking even when playback is paused. Recordings without a launch use their first fix as zero.
+
+Hover over any visible section of the route to see its time, location, coordinates, altitude, speed and distance. A thin white line marks that time on the timeline. Click or tap the route to pause playback and move smoothly along the flight to that time. Dragging still orbits the camera.
 
 On touchscreens, hold a point on the route to see its details without changing the playback time. Tap the model for a photo. Tap elsewhere to dismiss either preview.
 
@@ -12,9 +14,9 @@ Hover over the probe or balloon at close range to see its photograph. Zoom out t
 
 The December 13, 2026 flight starts at the supplied launch position (40.694462, −73.963566) at 08:10 EST (13:10 UTC), 30 m above sea level. This point sets the distance origin and leaves the radio history and reception status unchanged. The first complete WSPR fix is at 15:30 UTC.
 
-**Sun elevation** shows the angle of the Sun above the local horizontal at the selected position and UTC time, including on estimated and forecast sections. The route preview shows the angle at the hovered point. Changing the scene lighting leaves these readings unchanged.
+**Sun elevation** shows the angle of the Sun above the local horizontal at the selected position and time, including on estimated and forecast sections. The route preview shows the angle at the hovered point. Changing the scene lighting leaves these readings unchanged.
 
-Thin vertical lines on the timeline mark sunrise and sunset along the flight, including the estimated sections. Hover or focus for UTC times and click to jump there. These estimates use the Sun’s centre crossing the geometric horizon at the balloon’s altitude. At altitude the horizon dips below horizontal, so the Sun can still be visible at a slightly negative elevation. The estimates ignore atmospheric refraction and local terrain. Gaps without a route have no markers.
+Thin vertical lines on the timeline mark sunrise and sunset along the flight, including the estimated sections. Hover or focus for event times and click to jump there. These estimates use the Sun’s centre crossing the geometric horizon at the balloon’s altitude. At altitude the horizon dips below horizontal, so the Sun can still be visible at a slightly negative elevation. The estimates ignore atmospheric refraction and local terrain. Gaps without a route have no markers.
 
 ## Run locally
 
@@ -38,7 +40,7 @@ The live page starts at **1×**. **Go live** resets the speed to 1× and follows
 
 **Pause** holds the selected time while reports continue to arrive. **Play** resumes replay from there. Changing speed during live tracking switches to replay. Scrubbing or choosing **Show fix** pauses replay. **Show fix** returns to the last complete report.
 
-**Last heard** shows the age of the latest valid WSPR message, even while replaying an earlier time. Hover over it to see the UTC timestamp and data source. The probe is **online** for 30 minutes after each message, then **offline**. A single message updates this status. A new position still requires all four frames.
+**Last heard** shows the age of the latest valid WSPR message, even while replaying an earlier time. Hover over it to see the exact timestamp and data source. The probe is **online** for 30 minutes after each message, then **offline**. A single message updates this status. A new position still requires all four frames.
 
 Light gray dots predict **online** periods and darker gray dots predict **offline** periods. Hover over a circle for the predicted change time or click it to jump there. View settings shows the current solar elevation cutoff and observation count.
 
@@ -101,7 +103,7 @@ If you want to follow changes to `wspr_20m.csv` directly, stop the static server
 
 - In live mode the browser queries [WSPR Live](https://wspr.live/) every 120 seconds while open. It uses the same 14 MHz selection and eight X/Y callsigns as the collector. Reports are grouped by time, callsign and locator. The browser rechecks 48 hours for late uploads, catches up older missing windows, and caches compact frames locally. Failed queries leave the last known fixes visible.
 - Each solution requires all four unambiguous frames of one variant. The timestamp is the start of the sequence. Raw transmitter coordinates from WSPR are never used for telemetry payloads.
-- The time slider covers the selected session. Replay speeds range from 1× to 40,000×, with 120× selected by default. Play at the end restarts from the first fix. Gaps longer than a week following a ground-level fix separate the earlier test sessions.
+- The time slider covers the selected session. Replay speeds range from 1× to 40,000×, with 1× selected by default. Play at the end restarts from the first fix. Gaps longer than a week following a ground-level fix separate the earlier test sessions.
 - The viewer converts the reported GPS altitude from metres to feet for display. Ground speed is averaged over each fix interval. Distance includes the estimated route where available. Interpolation uses the shorter longitude direction. Approximate country, lake and marine labels come from simplified Natural Earth polygons.
 - To refresh the bundled history from a new collector export, run `python3 nonsense/flight/telemetry.py --snapshot` from the repository root. This saves the receiver counts, frame values, callsign definitions and reference fixes from the project decoder. Receiver identities are omitted.
 
@@ -117,7 +119,7 @@ With a stationary camera, the GPU reuses the full-resolution Earth image while t
 
 **Idle wind animation** defaults to 30 fps when only the rig is moving. Choose **Display rate** for full refresh speed. Camera controls and replay run at the display rate in either setting. For the lowest load with live tracking, switch off **Wind motion** or select **Route**. Once the camera settles, the viewer sleeps between updates. The **Current time** lighting mode refreshes once per second.
 
-Rendering uses a spherical Earth and a moving local coordinate frame. The sky uses solar direction, sidereal star rotation and a single-scattering atmospheric approximation. Lighting defaults to the displayed UTC time. Current time, solar noon and night are available in settings. Clouds are illustrative. See [credits](public/credits.html).
+Rendering uses a spherical Earth and a moving local coordinate frame. The sky uses solar direction, sidereal star rotation and a single-scattering atmospheric approximation. Lighting defaults to the selected flight time. Current time, solar noon and night are available in settings. Clouds are illustrative. See [credits](public/credits.html).
 
 ## Optional development tools
 
