@@ -1,7 +1,7 @@
 import { MathUtils } from '../lib/three.module.js';
 import { liveFeed, replayPoints, receptionSections, sample, geography, clamp, GAP_SECONDS } from './data.js?v=8';
-import { View } from './view.js?v=18';
-import { sunAngle, solarEvents, contactCutoff, forecastWindows } from './earth.js?v=11';
+import { View } from './view.js?v=19';
+import { sunAngle, solarEvents, contactCutoff, forecastWindows } from './earth.js?v=12';
 import { icon } from './icons.js?v=8';
 import { maxAge, project, forecastPath } from './wind.js?v=6';
 import { FlightClock } from './clock.js';

@@ -1,5 +1,5 @@
 import * as T from '../lib/three.module.js';
-import { Earth, normal, basis } from './earth.js?v=11';
+import { Earth, normal, basis } from './earth.js?v=12';
 import { corridor } from './corridor.js';
 import { Rig, balloonCenter, fitRigCamera } from './rig.js?v=12';
 import { R, DEG, clamp, GAP_SECONDS } from './data.js?v=8';

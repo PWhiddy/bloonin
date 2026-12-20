@@ -136,12 +136,36 @@ vec2 sphere(vec3 o, vec3 d,float radius){
   return vec2(-b-s,-b+s);
 }
 vec2 mapUV(vec3 n){return vec2(.5+atan(-n.z,n.x)/(2.*PI), .5+asin(clamp(n.y,-1.,1.))/PI);}
-float noise2(vec2 uv){return texture2D(grain,uv).r;}
-float fbm(vec2 p) {
+// RepeatWrapping wraps texels, but automatic mip selection still sees a
+// jump of nearly one whole map at ±180°. Take the short longitude step.
+mat2 mapGrad(vec2 uv) {
+  vec2 dx=dFdx(uv), dy=dFdy(uv);
+  dx.x-=round(dx.x);
+  dy.x-=round(dy.x);
+  return mat2(dx,dy);
+}
+float fbm(vec2 p,mat2 grad) {
   mat2 rot=mat2(1.56,1.31,-1.31,1.56);
   float a=.53, f=0.;
-  for(int i=0;i<5;i++){f+=a*noise2(p);p=rot*p+vec2(.7,.44);a*=.5;}
+  for(int i=0;i<5;i++){
+    f+=a*textureGrad(grain,p,grad[0],grad[1]).r;
+    p=rot*p+vec2(.7,.44);
+    grad=rot*grad;
+    a*=.5;
+  }
   return f;
+}
+// Rotating each noise octave makes the procedural detail non-periodic.
+// Join it to the next copy over a narrow strip west of the date line.
+float detailNoise(vec2 uv,mat2 grad,float cycles,vec2 shift) {
+  vec2 scale=cycles*vec2(1.,.5);
+  mat2 g=mat2(grad[0]*scale,grad[1]*scale);
+  // Use a single copy on both sides of the join, even in close-ups.
+  if(uv.x>=.999)uv.x-=1.;
+  float f=fbm(uv*scale+shift,g);
+  if(uv.x<.996)return f;
+  float wrapped=fbm((uv-vec2(1.,0.))*scale+shift,g);
+  return mix(f,wrapped,smoothstep(.996,.999,uv.x));
 }
 // Approximate an exponential air column along the ray to the sun. Optical
 // depth along the view ray itself is integrated through a spherical shell.
@@ -176,8 +200,8 @@ vec3 scatter(vec3 rd,float endDist,vec3 ground){
   }
   return max(vec3(0.),tr*ground+light*mix(9.0,4.7,smoothstep(.08,.55,-dot(normalize(eye),rd))));
 }
-vec3 surface(vec3 p,vec3 rd,vec3 base,float ocean,float relief) {
-  vec3 n=normalize(p);vec2 uv=mapUV(n);
+vec3 surface(vec3 p,vec3 rd,vec3 base,float ocean,float relief,vec2 uv,mat2 grad) {
+  vec3 n=normalize(p);
   // Web Mercator stops at 85.05°. Blend the imagery into the same
   // polar surface as the globe so its cutoff doesn't draw a circle.
   float cap=smoothstep(sin(radians(84.)),sin(radians(85.)),abs(n.y));
@@ -187,14 +211,13 @@ vec3 surface(vec3 p,vec3 rd,vec3 base,float ocean,float relief) {
   float mu=dot(n,sun);
   float localDay=smoothstep(-.15,.25,mu);
   float glow=pow(max(0.,dot(reflect(rd,n),sun)),80.);
-  vec3 cities=texture2D(night,uv).rgb;
+  vec3 cities=textureGrad(night,uv,grad[0],grad[1]).rgb;
   vec3 land=pow(base,vec3(1.92));
-  vec2 wind=uv*vec2(640.,320.);
-  float swell=fbm(wind*.27);
-  float foam=fbm(wind*2.);
+  float swell=detailNoise(uv,grad,640.*.27,vec2(0.));
+  float foam=detailNoise(uv,grad,1280.,vec2(0.));
   vec3 sea=mix(vec3(.001,.012,.044),vec3(.009,.070,.135),swell*.62+foam*.26);
   sea+=pow(max(0.,glow),1.5)*(.06+foam*foam*1.85)*vec3(1.,.89,.74);
-  float shadow=texture2D(weather,uv+vec2(-.00008,.00014)).r;
+  float shadow=textureGrad(weather,uv+vec2(-.00008,.00014),grad[0],grad[1]).r;
   vec3 col=mix(land,sea,ocean);
   float shore=clamp(dot(base,vec3(.36,.51,.13))-.05,0.,1.);
   // Preserve settlement detail as the night-light atlas reaches its texel limit.
@@ -214,13 +237,13 @@ vec3 cloudsAndAir(vec3 rd,vec3 surfaceColor,float distanceToSurface) {
     vec3 p=eye+rd*d;
     vec3 n=normalize(p);
     vec2 uv=mapUV(n);
-    vec2 wp=uv*vec2(42.,21.);
-    float w=texture2D(weather,uv).r;
-    float f=fbm(wp);
-    float fine=fbm(wp*7.29);
+    mat2 grad=mapGrad(uv);
+    float w=textureGrad(weather,uv,grad[0],grad[1]).r;
+    float f=detailNoise(uv,grad,42.,vec2(0.));
+    float fine=detailNoise(uv,grad,42.*7.29,vec2(0.));
     float bulk=w*.74+f*.88+fine*.33;
     float mask=smoothstep(.69,1.01,bulk);
-    float facing=fbm(wp+vec2(.003,.001));
+    float facing=detailNoise(uv,grad,42.,vec2(.003,.001));
     float bright=clamp(.74+(f-facing)*1.16+.48*(fine-.5)+.3*(bulk-.85),.31,1.2);
     float mu=dot(sun,n);
     vec3 day=sunlight(p,3.6)*max(0.,mu)*vec3(1.6,1.51,1.39)*bright;
@@ -251,8 +274,9 @@ void main(){
   if(earth.x>0.){
     vec3 p=eye+rd*earth.x;
     vec2 uv=mapUV(normalize(p));
+    mat2 grad=mapGrad(uv);
     // A plain land/ocean silhouette while remote tiles are in flight.
-    col=surface(p,rd,vec3(.29,.36,.31),texture2D(water,uv).r,1.);
+    col=surface(p,rd,vec3(.29,.36,.31),textureGrad(water,uv,grad[0],grad[1]).r,1.,uv,grad);
     col=cloudsAndAir(rd,col,earth.x);
   } else {
     float dotSun=dot(rd,sun);
@@ -282,7 +306,8 @@ void main(){
   vec3 N=normalize(cross(dFdx(ray),dFdy(ray)));
   if(dot(N,n)<0.)N=-N;
   float relief=clamp(1.+dot(sun,N-n)*1.6,.19,1.64);
-  vec3 col=surface(p,rd,c,ocean,relief);
+  vec2 uv=mapUV(n);
+  vec3 col=surface(p,rd,c,ocean,relief,uv,mapGrad(uv));
   gl_FragColor=vec4(tone(cloudsAndAir(rd,col,d)),1.);
 }`;
 
