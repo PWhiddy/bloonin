@@ -62,7 +62,7 @@ At each time step the viewer fits an ellipse around the estimated route, sized t
 
 The simulations hold altitude constant and exclude errors in the reported position. The percentage describes wind spread at each time step, with no guarantee the balloon stays inside the outlines. If fewer than 20 members have complete data or the ensemble request fails, the estimated route remains available on its own.
 
-If future winds are unavailable, the slider ends at the current estimate. If winds since the last fix are missing, the last fix is below 328 ft or it is more than 48 hours old, the viewer stops at the last report.
+If future winds are unavailable, the slider ends at the current estimate. If winds since the last fix are missing, the last fix is below 328 ft or it is more than 72 hours old, the viewer stops at the last report.
 
 ### Browser weather cache
 
@@ -82,7 +82,7 @@ Run these commands from the repository root with Node 20.13 or later. The execut
 The backup lives in `weather_data_backup/v1_flight/`, outside the public site. Keep that folder together with the viewer source and assets for long-term replay. Each run merges the bundled reports, earlier backup, local collector and WSPR Live. Receiver identities are omitted. The script saves these files.
 
 - `history.json` contains V1 radio frames, reception counts and decoded fixes. `winds.json` contains the wind vectors used for gaps between fixes. The script reuses existing samples when both endpoints still match.
-- `snapshots/*.json.gz` holds one forecast per run while the last airborne fix is less than 48 hours old. Each file includes its own history and winds, the original Open-Meteo forecast responses, the drift estimate, the 48-hour path and the uncertainty bounds. The UTC filename identifies when the forecast started. The `captured` and `completed` timestamps use Unix milliseconds. Route times use Unix seconds.
+- `snapshots/*.json.gz` holds one forecast per run while the last airborne fix is at most 72 hours old. Each file includes its own history and winds, the original Open-Meteo forecast responses, the drift estimate, the 48-hour path and the uncertainty bounds. The UTC filename identifies when the forecast started. The `captured` and `completed` timestamps use Unix milliseconds. Route times use Unix seconds.
 
 Use `--history-only` to update completed gaps without requesting a forecast. If the ensemble service throttles a request, the script saves the partial snapshot and exits with an error. After the indicated retry time, use `--resume` to finish its uncertainty bounds. The missing weather samples come from the model available at retry time. If the forecast itself was interrupted, run a fresh backup. The script runs once per invocation.
 
@@ -103,7 +103,7 @@ If you want to follow changes to `wspr_20m.csv` directly, stop the static server
 
 ## Telemetry
 
-- In live mode the browser queries [WSPR Live](https://wspr.live/) every 120 seconds while open. It uses the same 14 MHz selection and eight X/Y callsigns as the collector. Reports are grouped by time, callsign and locator. The browser rechecks 48 hours for late uploads, catches up older missing windows, and caches compact frames locally. Failed queries leave the last known fixes visible.
+- In live mode the browser queries [WSPR Live](https://wspr.live/) every 120 seconds while open. It uses the same 14 MHz selection and eight X/Y callsigns as the collector. Reports are grouped by time, callsign and locator. The first query covers 72 hours so it can find the latest eligible forecast fix. Subsequent polls recheck 48 hours for late uploads. The browser fills in older gaps and caches compact frames locally. Failed queries leave the last known fixes visible.
 - Each solution requires all four unambiguous frames of one variant. The timestamp is the start of the sequence. Raw transmitter coordinates from WSPR are never used for telemetry payloads.
 - The time slider covers the selected session. Replay speeds range from 1× to 40,000×, with 1× selected by default. Play at the end restarts from the first fix. Gaps longer than a week following a ground-level fix separate the earlier test sessions.
 - The viewer converts the reported GPS altitude from metres to feet for display. Ground speed is averaged over each fix interval. Distance includes the estimated route where available. Interpolation uses the shorter longitude direction. Approximate country, lake and marine labels come from simplified Natural Earth polygons.

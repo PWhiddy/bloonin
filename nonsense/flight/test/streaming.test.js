@@ -103,11 +103,20 @@ test('drift integrates along the route to exactly now without editing the last f
   assert.ok(end.lon < -177 && end.lon > -178);
   assert.equal(new Set(samples).size, 4);
   assert.ok(Math.abs(distance(fix, end) - 300000 * R / (R + fix.alt)) < 1e-4);
-  assert.deepEqual(await project(fix, fix.t + maxAge + 1, signal, winds), []);
   await assert.rejects(project(fix, fix.t + 1, signal, async () => { throw Error('offline'); }));
   const stop = new AbortController();
   stop.abort();
   await assert.rejects(project(fix, fix.t + 1, stop.signal, winds));
+});
+
+test('drift accepts a 72-hour-old fix and stops one second later', async () => {
+  const fix = { lat: 36.7, lon: -175.5, alt: 11872, t: 200, km: 0 };
+  const signal = new AbortController().signal;
+  const until = fix.t + 72 * 3600;
+  assert.equal(maxAge, until - fix.t);
+  const path = await project(fix, until, signal, async () => ({ east: 30, north: 0 }));
+  assert.equal(path.at(-1).t, until);
+  assert.deepEqual(await project(fix, until + 1, signal, assert.fail), []);
 });
 
 test('replay crosses the last report and midnight without mixing estimates into reports', () => {

@@ -266,7 +266,7 @@ export function flightReports(config, frames) {
   return { flights, lastHeard };
 }
 
-export async function liveFeed(update, status) {
+export async function liveFeed(update, status, initialLookback = 2 * DAY) {
   const deliver = (config, frames) => {
     const { flights, lastHeard } = flightReports(config, frames);
     update(flights, lastHeard);
@@ -308,11 +308,11 @@ export async function liveFeed(update, status) {
           emit();
         } catch {} // local collector snapshot
       }
-      first = false;
       const now = Math.floor(Date.now() / 1000);
-      // Refresh recent spots first, including late receivers. Catch up older
-      // missing windows in the background without exceeding the public API limit.
-      const start = now - 2 * DAY;
+      // Load every eligible forecast fix before backfilling older history.
+      // Keep subsequent polls smaller while still catching late reports.
+      const start = now - (first ? initialLookback : 2 * DAY);
+      first = false;
       merge(await query(config, start, now));
       emit();
       status(true, now);

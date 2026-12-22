@@ -1,9 +1,9 @@
 import { MathUtils } from '../lib/three.module.js';
-import { liveFeed, replayPoints, receptionSections, sample, geography, clamp, GAP_SECONDS } from './data.js?v=8';
+import { liveFeed, replayPoints, receptionSections, sample, geography, clamp, GAP_SECONDS } from './data.js?v=9';
 import { View } from './view.js?v=19';
 import { sunAngle, solarEvents, contactCutoff, forecastWindows } from './earth.js?v=12';
 import { icon } from './icons.js?v=8';
-import { maxAge, project, forecastPath } from './wind.js?v=6';
+import { maxAge, project, forecastPath } from './wind.js?v=7';
 import { FlightClock } from './clock.js';
 import { remainingWindows, splitForecast } from './playback.js';
 import { flightGaps, initialPath, reconstruct } from './gaps.js?v=6';
@@ -315,7 +315,7 @@ async function updateWind() {
   const now = Math.floor(Date.now() / 1000);
   const disabled = connected === null || !el('predict').checked;
   const reason = disabled ? 'Wind estimates off' : track !== tracks[0] ? 'Estimates apply to the latest flight'
-    : now - lastFix > maxAge ? 'Last fix is over 48 hours old'
+    : now - lastFix > maxAge ? `Last fix is over ${maxAge / 3600} hours old`
     : now <= lastFix || fix.alt < 100 ? 'Waiting for an airborne fix' : '';
   if (reason) {
     statusText('wind-status', reason);
@@ -928,7 +928,7 @@ liveFeed(receive, (ok, when) => {
   }
   checked = when || savedTime || -1;
   updateReception();
-}).catch((e) => {
+}, maxAge).catch((e) => {
   console.error(e);
   message('Flight history unavailable. Reload to retry.');
 });

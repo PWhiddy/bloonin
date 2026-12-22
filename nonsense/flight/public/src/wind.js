@@ -10,7 +10,7 @@ const levels = [
   [50, 19300], [30, 22000],
 ];
 const hour = 3600;
-export const maxAge = 48 * hour;
+export const maxAge = 72 * hour;
 export const forecastHorizon = 48 * hour;
 
 function mix(a, b, f) {
